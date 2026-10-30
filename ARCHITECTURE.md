@@ -40,7 +40,7 @@ flowchart TD
 
     subgraph AI["On-Device LiteRT Vision Engine (ContentModerationEngine)"]
         QuantNSFW["QUANTIZED_NSFW (nsfw_mobilenet_v2_140_224_quantized.tflite)"]
-        FaceDet["Android FaceDetector + GENDER_FILTER (model_lite_gender_q.tflite)"]
+        FaceDet["ML Kit + Legacy FaceDetector + GENDER_FILTER (model_lite_gender_q.tflite)"]
         SkinGrid["16x16 YCbCr Skin Locus & Tight Contour Refiner"]
     end
 
@@ -69,13 +69,13 @@ flowchart TD
 | [HaramBlurDashboardSection.kt](file:///home/habib/PROJECTS/Amni/AmnHaze-Android/app/src/main/java/com/amngaze/HaramBlurDashboardSection.kt) | Module 2 (HaramBlur) collapsible dashboard controls: 3-step permission strip, Target Gender (`Female`, `Male`, `Both`), Sensitivity (`Low`, `Medium`, `High`), Overlay Style (`Blur`, `Pixelate`, `Black`, `Gray`, `Skin`), and Effect Strength (`1..10`). |
 | [InAppProtectionScreens.kt](file:///home/habib/PROJECTS/Amni/AmnHaze-Android/app/src/main/java/com/amngaze/InAppProtectionScreens.kt) | Dual protection mode selector, Connected Platforms manager, 4-digit Parental PIN gate, daily usage timers, and Protected In-App `WebView` Browser Hub. |
 | [AmnGazeViewModel.kt](file:///home/habib/PROJECTS/Amni/AmnHaze-Android/app/src/main/java/com/amngaze/AmnGazeViewModel.kt) | Unified single-source `ViewModel` managing `StateFlow<AmnGazeState>` and synchronizing `SharedPreferences`. |
-| [ContentModerationEngine.kt](file:///home/habib/PROJECTS/Amni/AmnHaze-Android/app/src/main/java/com/amngaze/ContentModerationEngine.kt) | On-device LiteRT inference engine, 3-crop whole-screen classifier, YCbCr skin-ratio estimator, face/grid/body regional detector, tight skin-contour refiner, and adjacent person box merger. |
+| [ContentModerationEngine.kt](file:///home/habib/PROJECTS/Amni/AmnHaze-Android/app/src/main/java/com/amngaze/ContentModerationEngine.kt) | On-device LiteRT inference engine, 3-crop whole-screen classifier, YCbCr skin-ratio estimator, ML Kit Face Detection (`minFaceSize = 0.035f`, `PERFORMANCE_MODE_FAST`) with legacy `android.media.FaceDetector` fallback, head+hair (+22%) and upper-torso (+110%) bounding box expansion, horizontal photo-card face merger, and row-isolated adjacent person box merger. |
 | [ProtectionPipelineLogic.kt](file:///home/habib/PROJECTS/Amni/AmnHaze-Android/app/src/main/java/com/amngaze/ProtectionPipelineLogic.kt) | Layer 1 `FastPathUrlAndKeywordScanner` (80k adult domain `HashSet`), `StrikeLockoutManager` (rolling 5-minute 3-strike window), `FalsePositiveWhitelistManager` (child-safe 30s keyword-only snooze), and `ScrollDebounceController`. |
 | [AmnGazeAccessibilityService.kt](file:///home/habib/PROJECTS/Amni/AmnHaze-Android/app/src/main/java/com/amngaze/AmnGazeAccessibilityService.kt) | Accessibility Service orchestrating Layer 1 fast-path URL/keyword checks, Layer 2 debounced `takeScreenshot()` captures (`180ms` settle + `900ms` lazy-load follow-up + `1,500ms` video heartbeat), and Layer 3 shield triggers. |
 | [BlurOverlayManager.kt](file:///home/habib/PROJECTS/Amni/AmnHaze-Android/app/src/main/java/com/amngaze/BlurOverlayManager.kt) | App-scoped (`shieldedPackage`) whole-screen Curtain Shield (`TYPE_ACCESSIBILITY_OVERLAY`) with non-freezing touch flags and automatic launcher immunity dismissal. |
-| [HaramBlurEngineLogic.kt](file:///home/habib/PROJECTS/Amni/AmnHaze-Android/app/src/main/java/com/amngaze/HaramBlurEngineLogic.kt) | Pure policy logic for HaramBlur candidate filtering (`shouldBlurCandidate`), bounding box expansion, spatial NMS merging, 100% opaque style/color math, and `AntiFlickerRegionTracker`. |
-| [HaramBlurProjectionService.kt](file:///home/habib/PROJECTS/Amni/AmnHaze-Android/app/src/main/java/com/amngaze/HaramBlurProjectionService.kt) | Foreground `MediaProjection` service capturing screen frames, restoring clean reference patches outside locked regions, extracting `8x8` `previewPatch` bitmaps, and driving `RegionalBlurWindowManager`. |
-| [RegionalBlurOverlayView.kt](file:///home/habib/PROJECTS/Amni/AmnHaze-Android/app/src/main/java/com/amngaze/RegionalBlurOverlayView.kt) | Non-touch-blocking (`FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCHABLE`) custom `View` rendering 100% solid opaque (`alpha = 255`) regional blur, gapless desaturated mosaic pixelation, and solid color shields with safe `previewPatch` lifecycle recycling. |
+| [HaramBlurEngineLogic.kt](file:///home/habib/PROJECTS/Amni/AmnHaze-Android/app/src/main/java/com/amngaze/HaramBlurEngineLogic.kt) | Pure policy logic for HaramBlur candidate filtering (`shouldBlurCandidate`), bounding box expansion, horizontal face card merging, spatial NMS merging, 100% opaque style/color math, 2-pass fast box blur (`applyFastBoxBlur`), and `AntiFlickerRegionTracker` with calibrated perimeter diff (`0.065f`), exterior diff (`0.055f`), and 900ms TTL. |
+| [HaramBlurProjectionService.kt](file:///home/habib/PROJECTS/Amni/AmnHaze-Android/app/src/main/java/com/amngaze/HaramBlurProjectionService.kt) | Foreground `MediaProjection` service capturing screen frames with decoupled `processFrameBitmap`, latest settled frame buffering (`pendingLatestBitmap`) with atomic drain, +250ms debounced stationary verification runnable, clean reference patch extraction, 12x12 fast box-blurred `previewPatch` bitmaps, and driving `RegionalBlurWindowManager`. |
+| [RegionalBlurOverlayView.kt](file:///home/habib/PROJECTS/Amni/AmnHaze-Android/app/src/main/java/com/amngaze/RegionalBlurOverlayView.kt) | Non-touch-blocking (`FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCHABLE`) custom `View` rendering 100% solid opaque (`alpha = 255`, `params.alpha = 1.0f`, `overlayView.alpha = 1.0f`) regional blur, gapless desaturated mosaic pixelation, and solid color shields with safe `previewPatch` lifecycle recycling. |
 | [WebViewModerationBridge.kt](file:///home/habib/PROJECTS/Amni/AmnHaze-Android/app/src/main/java/com/amngaze/WebViewModerationBridge.kt) | JavaScript `MutationObserver` + `IntersectionObserver` bridge for In-App `WebView` moderation, synchronous clean-capture preparation, queued batch evaluation, and 100% opaque CSS backdrop filtering. |
 
 ---
@@ -87,7 +87,7 @@ flowchart TD
    - **Exclusive 5-Class Adult/NSFW Classifier**: `resolveAdultBlockerModelType()`, `classifyScreenMultiCrop()`, and `evaluateNsfwAndSkinBreakdown()` route exclusively to `QUANTIZED_NSFW` (`[0]=drawings, [1]=hentai, [2]=neutral, [3]=porn, [4]=sexy`).
    - **Elimination of `DEFAULT_NSFW` (`amn_gaze.tflite`) RGB Mismatch**: `amn_gaze.tflite` expects Caffe BGR `0..255` with VGG mean subtraction (`B - 104f, G - 117f, R - 123f`). It is never invoked with `[0, 1]` RGB normalization, and the secondary `DEFAULT_NSFW` fallback pass is removed from `classifyScreenMultiCrop()`. If `DEFAULT_NSFW` is ever invoked directly, `preprocessBitmapInternal()` applies Caffe BGR mean subtraction.
 2. **`ModerationModelType.GENDER_FILTER` (`model_lite_gender_q.tflite`)**:
-   - **Localized Face Gender Classifier (`128x128`)**: Used strictly for localized faces (`isFaceAnchor == true`) discovered by Android's `FaceDetector`.
+   - **Localized Face Gender Classifier (`128x128`)**: Used strictly for localized faces (`isFaceAnchor == true`) discovered by Google ML Kit Face Detection (or fallback legacy `FaceDetector`).
    - **Never Invoked on Unanchored Grid Cells**: When `isGridCell == true` (no localized face inside the grid cell), `classifyCropForHaramBlur()` never calls `GENDER_FILTER` and never crops `headCrop`. Instead, it evaluates the full grid cell using `QUANTIZED_NSFW` and `estimateSkinPixelRatio()`, assigning `gender = inheritedGender ?: DetectedGender.UNKNOWN`.
 
 ### 3.2 Zero False-Positive UI & Text Guards (Module 1)
@@ -122,18 +122,43 @@ To guarantee that dark/light app UI, text pages, settings screens, and vector ic
    - Blurs when `bodyVisualScore >= max(0.42f, sensitivity.threshold)` **AND** (`revealingSkinConfidence >= 0.25f || explicitPornNudityConfidence >= 0.35f`).
    - Ensures lingerie/body tiles without a visible frontal face are blurred immediately while walls, curtains, doors, and background tiles (`bodyVisualScore ~ 0.0f`) are never blurred.
 
-### 4.2 Tight Skin-Contour Refinement & Single-Person Box Unification
-- **Tight Contour Bounding Box (`computeTightSkinBoundingBox`)**: Instead of returning raw `1/3 x 1/3` grid rectangles that cover background walls, computes the tight `[minX, minY, maxX, maxY]` bounding box of skin/foreground samples on the `16x16` sample grid inside the triggered cell, padded by `+8%`.
-- **Single-Person Adjacent Merging (`mergeAdjacentPersonBoxes`)**: When `gridCellsTriggered <= 3`, merges vertically or horizontally adjacent skin/body/face boxes (`IoU >= 0.15f` or shared edge overlap `>= 0.50f`) into a single unified bounding box over the subject.
+### 4.2 ML Kit Face Detection, Head/Torso Expansion & Bounding Box Unification
+- **Bundled Google ML Kit Face Detection (`com.google.mlkit:face-detection:16.1.7`)**:
+  - Uses `PERFORMANCE_MODE_FAST` with `minFaceSize = 0.035f` to detect small thumbnail faces and angled/tilted faces (roll/yaw) that legacy detectors miss.
+  - Wrapped in a graceful `try ... catch (t: Throwable)` fallback to `android.media.FaceDetector` to guarantee Robolectric headless JVM unit tests pass without native link errors.
+- **Head, Hair & Torso Bounding Box Expansion**:
+  - Bounding box is expanded left, right, and top by `+22%` of face width/height to cover complete hair, hijab, headwear, and neck.
+  - Bounding box bottom is expanded downward by `+110%` of face height to cover the upper torso and shoulders.
+- **Horizontal Photo-Card Face Merging (`mergeHorizontalCardFaces`)**:
+  - Automatically merges adjacent faces appearing on the same horizontal media card (horizontal distance `< 1.8 * faceWidth` and vertical overlap `> 0.3f`) into a single unified card blur box.
+- **Row-Isolated Adjacent Merging (`mergeAdjacentPersonBoxes`)**:
+  - Merges vertically or horizontally adjacent skin/body/face boxes (`IoU >= 0.15f` or shared edge overlap `>= 0.50f`) when one has an anchored face.
+  - **Prohibition of Vertical Row Merging for Face-Free Grid Cells**: Two face-free grid cells (`a.isGridCell && b.isGridCell`) must **never** merge vertically across rows, eliminating giant screen-height column strips on multi-row search layouts.
+- **Tight Contour Bounding Box (`computeTightSkinBoundingBox`)**:
+  - Computes the tight `[minX, minY, maxX, maxY]` bounding box of skin/foreground samples on the `16x16` sample grid inside the triggered cell, padded by `+8%`.
 
-### 4.3 100% Solid Opaque Rendering & Bitmap Lifecycle (`RegionalBlurOverlayView` & `HaramBlurProjectionService`)
-- **Zero See-Through (`alpha = 255`)**: `computeOverlayAlpha(1..10)` returns `255` across all strength levels `1..10`, and `borderPaint` uses solid opaque `Color.argb(255, 71, 85, 105)` with zero vertical stripes or translucent gaps.
-- **Clean Reference Frame Protection**: `HaramBlurProjectionService.processLatestFrame()` clips out all `currentLockedRects` via `clipOutRect` before copying `frameBitmap` into `lastCleanFrameBitmap` so rendered blur boxes are never burned into the clean reference frame.
-- **Locked Preview Patch Retention & Safe Recycling**:
-  - Each `TrackedBlurRegion` carries an `8x8` downscaled `previewPatch: Bitmap?` extracted from `lastCleanFrameBitmap`.
-  - Stationary locked regions (`reg.id in lockedRegionIds`) retain their existing unrecycled `previewPatch` (`regionTracker.replaceActiveRegions(regionsWithPatches)`).
-  - `RegionalBlurOverlayView.updateBoxes(newBoxes)` recycles an `oldPatch` only when `newBoxes.none { it.previewPatch === oldPatch }`, and `onDraw(canvas)` guards all bitmap draws with `if (patch != null && !patch.isRecycled)`.
-  - **`PIXELATE` Style**: Renders a gapless (`gap = 0f`) mosaic grid (`12dp` at strength 1 up to `38dp` at strength 10) over a `255` opaque `#FF0F172A` backing rect, desaturating skin pixels (`ContentModerationEngine.isSkinPixel`) into a dark-slate palette.
-  - **`BLUR` Style**: Draws the `8x8` patch upscaled with `Paint.FILTER_BITMAP_FLAG` plus a dark frosted tint (`Color.argb(210, 20, 28, 42)`) over a `255` opaque `#FF1E293B` backing rect.
-  - **`BLACK`, `GRAY`, `SKIN` Styles**: Draws 100% solid opaque rounded rectangles (`#FF000000`, `#FF64748B`, `#FFD4A373`).
-  - **In-App `WebView` DOM Overlay (`WebViewModerationBridge.kt`)**: Applies `filter: blur(28px) brightness(0.22) contrast(0.4)` paired with an opaque `[data-amngaze-verdict="BLURRED"]::before` backdrop (`#1E293B`).
+### 4.3 100% Solid Opaque Rendering & Decoupled Stationary Frame Pipeline
+- **Decoupled Frame Acquisition & Settled Frame Pipeline (`HaramBlurProjectionService`)**:
+  - Decouples frame extraction from inference via `processFrameBitmap(Bitmap, Boolean)`.
+  - When new frames arrive while busy or rate-limited, pixels are copied to `pendingLatestBitmap` under lock with `hasPendingSettledFrame.set(true)`.
+  - In `finally`, `hasPendingSettledFrame` triggers an immediate drain.
+  - A debounced `stationaryVerificationRunnable` runs at `+250ms` on `workerHandler` to ensure that when scrolling abruptly halts and `VirtualDisplay` ceases frame emissions, the settled stationary viewport is fully scanned and blurred.
+- **100% Solid Opaque Styles (`AmnGazeState.kt` & `RegionalBlurOverlayView.kt`)**:
+  - All `HaramBlurOverlayStyle` color hexes enforce `0xFF` alpha:
+    - `BLUR`: `0xFF1E293B`
+    - `PIXELATE`: `0xFF0F172A`
+    - `BLACK`: `0xFF000000`
+    - `GRAY`: `0xFF64748B`
+    - `SKIN`: `0xFFD4A373`
+  - `RegionalBlurWindowManager` enforces `params.alpha = 1.0f` and `overlayView.alpha = 1.0f`.
+  - `onDraw(canvas)` enforces `xfermode = null` and explicit `paint.alpha = 255` across all draw routines (`boxFillPaint`, `mosaicBlockPaint`, `filterBitmapPaint`, `borderPaint`), eliminating dark translucent sunglasses tinting and see-through gaps.
+- **12x12 Preview Patch Fast Box Blur (`applyFastBoxBlur`)**:
+  - `previewPatch` resolution is elevated from `8x8` to `12x12`.
+  - A 2-pass horizontal and vertical box blur is applied to patch pixels, forcing every pixel alpha to `0xFF`. The blurred patch is rendered with bilinear filtering clipped to the region's rounded rect, completely obscuring high-contrast sharp text and facial features beneath.
+- **Calibrated Anti-Flicker Retention & Perimeter Protection (`AntiFlickerRegionTracker`)**:
+  - `PERIMETER_STATIONARY_DIFF_THRESHOLD = 0.065f` prevents the overlay view's own 2dp antialiased border ring from inflating perimeter difference above threshold.
+  - `EXTERIOR_STATIONARY_DIFF_THRESHOLD = 0.055f` and `DEFAULT_REGION_TTL_MS = 900L`.
+  - Stationary locked regions (`reg.id in lockedRegionIds`) are unconditionally retained across empty detection frames with refreshed timestamps, permanently fixing blur box flickering and 350-400ms disappearances on stationary screens.
+- **In-App `WebView` DOM Overlay (`WebViewModerationBridge.kt`)**:
+  - Applies `filter: blur(28px) brightness(0.22) contrast(0.4)` paired with an opaque `[data-amngaze-verdict="BLURRED"]::before` backdrop (`#1E293B`).
+

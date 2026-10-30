@@ -109,11 +109,11 @@ enum class HaramBlurSensitivity(
  * Regional blur overlay style for Module 2 (HaramBlur) and In-App WebView blurring.
  */
 enum class HaramBlurOverlayStyle(val displayName: String, val argbColor: Long) {
-    BLUR("Blur", 0xD91E293B),
-    PIXELATE("Pixelate", 0xE60F172A),
+    BLUR("Blur", 0xFF1E293B),
+    PIXELATE("Pixelate", 0xFF0F172A),
     BLACK("Black", 0xFF000000),
-    GRAY("Gray", 0xFF8E8E93),
-    SKIN("Skin", 0xFFE8BEAC)
+    GRAY("Gray", 0xFF64748B),
+    SKIN("Skin", 0xFFD4A373)
 }
 
 /**

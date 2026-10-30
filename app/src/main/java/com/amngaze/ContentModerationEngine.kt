@@ -10,11 +10,16 @@ import androidx.annotation.RequiresApi
 import org.tensorflow.lite.DataType
 import org.tensorflow.lite.Interpreter
 import org.tensorflow.lite.gpu.GpuDelegate
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.face.FaceDetection
+import com.google.mlkit.vision.face.FaceDetectorOptions
 import java.io.FileInputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
+import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 /**
@@ -290,14 +295,20 @@ class ContentModerationEngine(private val context: Context) {
          * either vertically or horizontally and are directly adjacent, indicating they belong
          * to the same continuous body or person figure.
          */
-        fun hasSharedEdgeOverlap(boxA: android.graphics.RectF, boxB: android.graphics.RectF): Boolean {
+        fun hasSharedEdgeOverlap(
+            boxA: android.graphics.RectF,
+            boxB: android.graphics.RectF,
+            allowVertical: Boolean = true
+        ): Boolean {
             // Check vertical adjacency (one above/below) with horizontal overlap >= 50%
-            val yDist = maxOf(0f, maxOf(boxA.top, boxB.top) - minOf(boxA.bottom, boxB.bottom))
-            if (yDist <= 0.08f) {
-                val xOverlap = minOf(boxA.right, boxB.right) - maxOf(boxA.left, boxB.left)
-                val minW = minOf(boxA.width(), boxB.width())
-                if (minW > 0f && (xOverlap / minW) >= 0.50f) {
-                    return true
+            if (allowVertical) {
+                val yDist = maxOf(0f, maxOf(boxA.top, boxB.top) - minOf(boxA.bottom, boxB.bottom))
+                if (yDist <= 0.08f) {
+                    val xOverlap = minOf(boxA.right, boxB.right) - maxOf(boxA.left, boxB.left)
+                    val minW = minOf(boxA.width(), boxB.width())
+                    if (minW > 0f && (xOverlap / minW) >= 0.50f) {
+                        return true
+                    }
                 }
             }
             // Check horizontal adjacency (side-by-side) with vertical overlap >= 50%
@@ -313,9 +324,58 @@ class ContentModerationEngine(private val context: Context) {
         }
 
         /**
+         * Merges adjacent detected faces on the same horizontal photo card
+         * (`horizontal distance < 1.8 * faceWidth` and `vertical overlap > 0.30f`)
+         * into one unified card-bounded box.
+         */
+        fun mergeHorizontalCardFaces(faces: List<android.graphics.RectF>): List<android.graphics.RectF> {
+            if (faces.size <= 1) return faces
+            val current = faces.toMutableList()
+            var changed = true
+            while (changed) {
+                changed = false
+                var mergeI = -1
+                var mergeJ = -1
+                outer@ for (i in 0 until current.size) {
+                    for (j in i + 1 until current.size) {
+                        val a = current[i]
+                        val b = current[j]
+                        val faceW = minOf(a.width(), b.width())
+                        val faceH = minOf(a.height(), b.height())
+                        val hDist = maxOf(0f, maxOf(a.left, b.left) - minOf(a.right, b.right))
+                        val vOverlap = minOf(a.bottom, b.bottom) - maxOf(a.top, b.top)
+                        val vOverlapRatio = if (faceH > 0f) vOverlap / faceH else 0f
+
+                        if (hDist < 1.8f * faceW && vOverlapRatio > 0.30f) {
+                            mergeI = i
+                            mergeJ = j
+                            changed = true
+                            break@outer
+                        }
+                    }
+                }
+                if (changed) {
+                    val a = current[mergeI]
+                    val b = current[mergeJ]
+                    val merged = android.graphics.RectF(
+                        minOf(a.left, b.left),
+                        minOf(a.top, b.top),
+                        maxOf(a.right, b.right),
+                        maxOf(a.bottom, b.bottom)
+                    )
+                    current.removeAt(mergeJ)
+                    current.removeAt(mergeI)
+                    current.add(merged)
+                }
+            }
+            return current
+        }
+
+        /**
          * Merges vertically or horizontally adjacent skin/body candidate boxes that belong to
          * the same single person (IoU >= 0.15f or shared edge overlap >= 0.50f) when
          * gridCellsTriggered <= 3, preventing fragmented partial boxes on single-subject videos.
+         * Enforces that two face-free grid cells (a.isGridCell && b.isGridCell) must NEVER merge vertically across rows.
          */
         fun mergeAdjacentPersonBoxes(candidates: List<CandidateBlurBox>): List<CandidateBlurBox> {
             if (candidates.size <= 1) return candidates
@@ -329,12 +389,26 @@ class ContentModerationEngine(private val context: Context) {
                     for (j in i + 1 until current.size) {
                         val a = current[i]
                         val b = current[j]
+                        val bothFaceFreeGridCells = a.isGridCell && b.isGridCell &&
+                            a.gender == DetectedGender.UNKNOWN && b.gender == DetectedGender.UNKNOWN
+                        // Two face-free grid cells must NEVER merge vertically across rows
+                        if (bothFaceFreeGridCells) {
+                            val centerDistY = kotlin.math.abs(a.normalizedRect.centerY() - b.normalizedRect.centerY())
+                            val avgH = (a.normalizedRect.height() + b.normalizedRect.height()) * 0.5f
+                            if (centerDistY >= avgH * 0.6f) {
+                                continue
+                            }
+                        }
                         val incompatibleGender = a.gender != DetectedGender.UNKNOWN &&
                             b.gender != DetectedGender.UNKNOWN &&
                             a.gender != b.gender
                         if (!incompatibleGender) {
                             val iou = HaramBlurFilterLogic.computeIoU(a.normalizedRect, b.normalizedRect)
-                            val edgeOverlap = hasSharedEdgeOverlap(a.normalizedRect, b.normalizedRect)
+                            val edgeOverlap = hasSharedEdgeOverlap(
+                                a.normalizedRect,
+                                b.normalizedRect,
+                                allowVertical = !bothFaceFreeGridCells
+                            )
                             if (iou >= 0.15f || edgeOverlap) {
                                 mergeI = i
                                 mergeJ = j
@@ -561,6 +635,19 @@ class ContentModerationEngine(private val context: Context) {
 
     private val interpreters = java.util.EnumMap<ModerationModelType, Interpreter>(ModerationModelType::class.java)
     private val gpuDelegates = java.util.EnumMap<ModerationModelType, GpuDelegate>(ModerationModelType::class.java)
+    private var mlKitFaceDetector: com.google.mlkit.vision.face.FaceDetector? = null
+
+    init {
+        try {
+            val options = FaceDetectorOptions.Builder()
+                .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+                .setMinFaceSize(0.035f)
+                .build()
+            mlKitFaceDetector = FaceDetection.getClient(options)
+        } catch (_: Throwable) {
+            mlKitFaceDetector = null
+        }
+    }
 
     // Reusable pre-allocated buffers keyed by inputSize / capacity to eliminate per-crop GC churn
     private val reusableInputBuffers = HashMap<Int, ByteBuffer>()
@@ -1204,108 +1291,153 @@ class ContentModerationEngine(private val context: Context) {
     @Synchronized
     fun detectRegionalBlurCandidates(
         frameBitmap: Bitmap,
-        gridRows: Int = 3,
-        gridCols: Int = 3
+        gridRows: Int = 2,
+        gridCols: Int = 2
     ): List<CandidateBlurBox> {
         val w = frameBitmap.width
         val h = frameBitmap.height
         if (w <= 16 || h <= 16) return emptyList()
 
-        val faceRects = mutableListOf<android.graphics.RectF>()
-
-        // 1. Multi-face detection (maxFaces = 12) on an even-width RGB_565 full frame + 2x2 sub-quadrants
-        var rgb565: Bitmap? = null
-        try {
-            val evenW = (w and 1.inv()).coerceAtLeast(2)
-            val srcFor565 = if (evenW != w) {
-                Bitmap.createBitmap(frameBitmap, 0, 0, evenW, h)
-            } else {
-                frameBitmap
-            }
-            rgb565 = srcFor565.copy(Bitmap.Config.RGB_565, false)
-            if (srcFor565 !== frameBitmap && !srcFor565.isRecycled) {
-                srcFor565.recycle()
-            }
-            if (rgb565 != null) {
-                val maxFaces = 12
-                val faces = arrayOfNulls<android.media.FaceDetector.Face>(maxFaces)
-                val detector = android.media.FaceDetector(rgb565.width, rgb565.height, maxFaces)
-                val found = detector.findFaces(rgb565, faces)
-                val midPoint = android.graphics.PointF()
-                for (i in 0 until found) {
-                    val face = faces[i] ?: continue
-                    if (face.confidence() >= 0.25f) {
-                        face.getMidPoint(midPoint)
-                        val eyeDist = face.eyesDistance().coerceAtLeast(10f)
-                        val halfW = eyeDist * 1.45f
-                        val halfH = eyeDist * 1.85f
-                        val left = ((midPoint.x - halfW) / rgb565.width.toFloat()).coerceIn(0f, 1f)
-                        val top = ((midPoint.y - halfH) / rgb565.height.toFloat()).coerceIn(0f, 1f)
-                        val right = ((midPoint.x + halfW) / rgb565.width.toFloat()).coerceIn(0f, 1f)
-                        val bottom = ((midPoint.y + halfH) / rgb565.height.toFloat()).coerceIn(0f, 1f)
-                        if (right - left > 0.03f && bottom - top > 0.03f) {
-                            faceRects.add(android.graphics.RectF(left, top, right, bottom))
-                        }
+        val rawFaceRects = mutableListOf<android.graphics.RectF>()
+        var mlKitSucceeded = false
+        val mlDetector = mlKitFaceDetector
+        if (mlDetector != null) {
+            try {
+                val inputImage = InputImage.fromBitmap(frameBitmap, 0)
+                val task = mlDetector.process(inputImage)
+                val mlFaces = Tasks.await(task, 1200, TimeUnit.MILLISECONDS)
+                for (face in mlFaces) {
+                    val box = face.boundingBox
+                    val left = (box.left.toFloat() / w).coerceIn(0f, 1f)
+                    val top = (box.top.toFloat() / h).coerceIn(0f, 1f)
+                    val right = (box.right.toFloat() / w).coerceIn(0f, 1f)
+                    val bottom = (box.bottom.toFloat() / h).coerceIn(0f, 1f)
+                    val fw = right - left
+                    val fh = bottom - top
+                    if (fw > 0.02f && fh > 0.02f) {
+                        // Expand to cover head + hair (+22% left/right/top) and upper torso (+110% of face height downward)
+                        val expLeft = (left - fw * 0.22f).coerceIn(0f, 1f)
+                        val expRight = (right + fw * 0.22f).coerceIn(0f, 1f)
+                        val expTop = (top - fh * 0.22f).coerceIn(0f, 1f)
+                        val expBottom = (bottom + fh * 1.10f).coerceIn(0f, 1f)
+                        rawFaceRects.add(android.graphics.RectF(expLeft, expTop, expRight, expBottom))
                     }
                 }
+                mlKitSucceeded = true
+            } catch (_: Throwable) {
+                mlKitSucceeded = false
+            }
+        }
 
-                // Localized 2x2 quadrant FaceDetector pass for small thumbnail faces (25px-60px)
-                if (rgb565.width >= 120 && rgb565.height >= 120 && faceRects.size < maxFaces) {
-                    val qW = ((rgb565.width / 2) and 1.inv()).coerceAtLeast(2)
-                    val qH = (rgb565.height / 2).coerceAtLeast(2)
-                    val qDetector = android.media.FaceDetector(qW, qH, 4)
-                    val qFaces = arrayOfNulls<android.media.FaceDetector.Face>(4)
-                    for (qr in 0 until 2) {
-                        for (qc in 0 until 2) {
-                            val qLeftPx = (qc * (rgb565.width - qW)).coerceAtLeast(0)
-                            val qTopPx = (qr * (rgb565.height - qH)).coerceAtLeast(0)
-                            var qBmp: Bitmap? = null
-                            try {
-                                qBmp = Bitmap.createBitmap(rgb565, qLeftPx, qTopPx, qW, qH)
-                                java.util.Arrays.fill(qFaces, null)
-                                val qFound = qDetector.findFaces(qBmp, qFaces)
-                                for (k in 0 until qFound) {
-                                    val qFace = qFaces[k] ?: continue
-                                    if (qFace.confidence() >= 0.25f) {
-                                        qFace.getMidPoint(midPoint)
-                                        val eyeDist = qFace.eyesDistance().coerceAtLeast(8f)
-                                        val halfW = eyeDist * 1.45f
-                                        val halfH = eyeDist * 1.85f
-                                        val absMidX = qLeftPx + midPoint.x
-                                        val absMidY = qTopPx + midPoint.y
-                                        val left = ((absMidX - halfW) / rgb565.width.toFloat()).coerceIn(0f, 1f)
-                                        val top = ((absMidY - halfH) / rgb565.height.toFloat()).coerceIn(0f, 1f)
-                                        val right = ((absMidX + halfW) / rgb565.width.toFloat()).coerceIn(0f, 1f)
-                                        val bottom = ((absMidY + halfH) / rgb565.height.toFloat()).coerceIn(0f, 1f)
-                                        val candidateFaceRect = android.graphics.RectF(left, top, right, bottom)
-                                        if (right - left > 0.03f &&
-                                            bottom - top > 0.03f &&
-                                            faceRects.none { HaramBlurFilterLogic.computeIoU(it, candidateFaceRect) >= 0.45f }
-                                        ) {
-                                            faceRects.add(candidateFaceRect)
+        // Fallback to legacy android.media.FaceDetector if ML Kit is unavailable or failed
+        if (!mlKitSucceeded) {
+            var rgb565: Bitmap? = null
+            try {
+                val evenW = (w and 1.inv()).coerceAtLeast(2)
+                val srcFor565 = if (evenW != w) {
+                    Bitmap.createBitmap(frameBitmap, 0, 0, evenW, h)
+                } else {
+                    frameBitmap
+                }
+                rgb565 = srcFor565.copy(Bitmap.Config.RGB_565, false)
+                if (srcFor565 !== frameBitmap && !srcFor565.isRecycled) {
+                    srcFor565.recycle()
+                }
+                if (rgb565 != null) {
+                    val maxFaces = 12
+                    val faces = arrayOfNulls<android.media.FaceDetector.Face>(maxFaces)
+                    val detector = android.media.FaceDetector(rgb565.width, rgb565.height, maxFaces)
+                    val found = detector.findFaces(rgb565, faces)
+                    val midPoint = android.graphics.PointF()
+                    for (i in 0 until found) {
+                        val face = faces[i] ?: continue
+                        if (face.confidence() >= 0.25f) {
+                            face.getMidPoint(midPoint)
+                            val eyeDist = face.eyesDistance().coerceAtLeast(10f)
+                            val halfW = eyeDist * 1.45f
+                            val halfH = eyeDist * 1.85f
+                            val left = ((midPoint.x - halfW) / rgb565.width.toFloat()).coerceIn(0f, 1f)
+                            val top = ((midPoint.y - halfH) / rgb565.height.toFloat()).coerceIn(0f, 1f)
+                            val right = ((midPoint.x + halfW) / rgb565.width.toFloat()).coerceIn(0f, 1f)
+                            val bottom = ((midPoint.y + halfH) / rgb565.height.toFloat()).coerceIn(0f, 1f)
+                            val fw = right - left
+                            val fh = bottom - top
+                            if (fw > 0.03f && fh > 0.03f) {
+                                val expLeft = (left - fw * 0.22f).coerceIn(0f, 1f)
+                                val expRight = (right + fw * 0.22f).coerceIn(0f, 1f)
+                                val expTop = (top - fh * 0.22f).coerceIn(0f, 1f)
+                                val expBottom = (bottom + fh * 1.10f).coerceIn(0f, 1f)
+                                rawFaceRects.add(android.graphics.RectF(expLeft, expTop, expRight, expBottom))
+                            }
+                        }
+                    }
+
+                    // Localized 2x2 quadrant FaceDetector pass for small thumbnail faces (25px-60px)
+                    if (rgb565.width >= 120 && rgb565.height >= 120 && rawFaceRects.size < maxFaces) {
+                        val qW = ((rgb565.width / 2) and 1.inv()).coerceAtLeast(2)
+                        val qH = (rgb565.height / 2).coerceAtLeast(2)
+                        val qDetector = android.media.FaceDetector(qW, qH, 4)
+                        val qFaces = arrayOfNulls<android.media.FaceDetector.Face>(4)
+                        for (qr in 0 until 2) {
+                            for (qc in 0 until 2) {
+                                val qLeftPx = (qc * (rgb565.width - qW)).coerceAtLeast(0)
+                                val qTopPx = (qr * (rgb565.height - qH)).coerceAtLeast(0)
+                                var qBmp: Bitmap? = null
+                                try {
+                                    qBmp = Bitmap.createBitmap(rgb565, qLeftPx, qTopPx, qW, qH)
+                                    java.util.Arrays.fill(qFaces, null)
+                                    val qFound = qDetector.findFaces(qBmp, qFaces)
+                                    for (k in 0 until qFound) {
+                                        val qFace = qFaces[k] ?: continue
+                                        if (qFace.confidence() >= 0.25f) {
+                                            qFace.getMidPoint(midPoint)
+                                            val eyeDist = qFace.eyesDistance().coerceAtLeast(8f)
+                                            val halfW = eyeDist * 1.45f
+                                            val halfH = eyeDist * 1.85f
+                                            val absMidX = qLeftPx + midPoint.x
+                                            val absMidY = qTopPx + midPoint.y
+                                            val left = ((absMidX - halfW) / rgb565.width.toFloat()).coerceIn(0f, 1f)
+                                            val top = ((absMidY - halfH) / rgb565.height.toFloat()).coerceIn(0f, 1f)
+                                            val right = ((absMidX + halfW) / rgb565.width.toFloat()).coerceIn(0f, 1f)
+                                            val bottom = ((absMidY + halfH) / rgb565.height.toFloat()).coerceIn(0f, 1f)
+                                            val fw = right - left
+                                            val fh = bottom - top
+                                            if (fw > 0.03f && fh > 0.03f) {
+                                                val expLeft = (left - fw * 0.22f).coerceIn(0f, 1f)
+                                                val expRight = (right + fw * 0.22f).coerceIn(0f, 1f)
+                                                val expTop = (top - fh * 0.22f).coerceIn(0f, 1f)
+                                                val expBottom = (bottom + fh * 1.10f).coerceIn(0f, 1f)
+                                                val candidateFaceRect = android.graphics.RectF(expLeft, expTop, expRight, expBottom)
+                                                if (rawFaceRects.none { HaramBlurFilterLogic.computeIoU(it, candidateFaceRect) >= 0.45f }) {
+                                                    rawFaceRects.add(candidateFaceRect)
+                                                }
+                                            }
                                         }
                                     }
-                                }
-                            } catch (_: Throwable) {
-                            } finally {
-                                try {
-                                    if (qBmp != null && qBmp !== rgb565 && !qBmp.isRecycled) {
-                                        qBmp.recycle()
-                                    }
                                 } catch (_: Throwable) {
+                                } finally {
+                                    try {
+                                        if (qBmp != null && qBmp !== rgb565 && !qBmp.isRecycled) {
+                                            qBmp.recycle()
+                                        }
+                                    } catch (_: Throwable) {
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-        } catch (_: Throwable) {
-        } finally {
-            try {
-                rgb565?.recycle()
             } catch (_: Throwable) {
+            } finally {
+                try {
+                    rgb565?.recycle()
+                } catch (_: Throwable) {
+                }
             }
         }
+
+        // Merge adjacent faces on the same horizontal photo card
+        val faceRects = mergeHorizontalCardFaces(rawFaceRects)
 
         val results = mutableListOf<CandidateBlurBox>()
 
@@ -1352,10 +1484,7 @@ class ContentModerationEngine(private val context: Context) {
             }
         }
 
-        // 2. Spatial Multi-Cell Grid Decomposition (e.g., 3x3 / 2x3 / 2x2 across active content area 0.08f..0.92f)
-        //    Evaluates every unverified grid cell independently so multi-column photo/video grids
-        //    (Instagram Explore, TikTok/Reels grid, Google Images, YouTube thumbnails) receive
-        //    simultaneous per-tile blur boxes without merging across safe tiles.
+        // 2. Spatial Multi-Cell Grid Decomposition (default 2x2 = 4 cells)
         val gridCells = generateSpatialGridCells(
             rows = gridRows,
             cols = gridCols,
@@ -1364,8 +1493,9 @@ class ContentModerationEngine(private val context: Context) {
         )
         for (cellRect in gridCells) {
             if (results.size >= HaramBlurFilterLogic.MAX_CONCURRENT_REGIONS) break
+            // Skip grid cells covered by detected face + torso boxes (IoU >= 0.30f)
             val alreadyCovered = results.any { existing ->
-                HaramBlurFilterLogic.computeIoU(existing.normalizedRect, cellRect) >= 0.48f
+                HaramBlurFilterLogic.computeIoU(existing.normalizedRect, cellRect) >= 0.30f
             }
             if (alreadyCovered) continue
 
@@ -1376,6 +1506,32 @@ class ContentModerationEngine(private val context: Context) {
                         existing.normalizedRect.centerX(),
                         existing.normalizedRect.centerY()
                     )
+            }
+
+            // For uncovered cells without a face, evaluate skin ratio (<0.1ms) and skip LiteRT inference
+            // whenever skin ratio is below 0.18f
+            if (verifiedFaceInCell == null) {
+                val cropW = ((cellRect.right - cellRect.left) * w).toInt().coerceIn(1, w)
+                val cropH = ((cellRect.bottom - cellRect.top) * h).toInt().coerceIn(1, h)
+                val cropL = (cellRect.left * w).toInt().coerceIn(0, w - 1)
+                val cropT = (cellRect.top * h).toInt().coerceIn(0, h - 1)
+                var previewSub: Bitmap? = null
+                val skinRatio = try {
+                    previewSub = Bitmap.createBitmap(frameBitmap, cropL, cropT, cropW.coerceAtMost(w - cropL), cropH.coerceAtMost(h - cropT))
+                    estimateSkinPixelRatio(previewSub)
+                } catch (_: Throwable) {
+                    0f
+                } finally {
+                    try {
+                        if (previewSub != null && previewSub !== frameBitmap && !previewSub.isRecycled) {
+                            previewSub.recycle()
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
+                if (skinRatio < 0.18f) {
+                    continue
+                }
             }
 
             val cellCandidate = cropAndClassifyRegion(
@@ -1671,6 +1827,11 @@ class ContentModerationEngine(private val context: Context) {
                 } catch (_: Throwable) {
                 }
             }
+            try {
+                mlKitFaceDetector?.close()
+            } catch (_: Throwable) {
+            }
+            mlKitFaceDetector = null
         } catch (e: Exception) {
             Log.e(TAG, "Error releasing LiteRT resources.", e)
         } finally {

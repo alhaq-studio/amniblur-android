@@ -42,8 +42,9 @@ data class TrackedBlurRegion(
 object HaramBlurFilterLogic {
     const val DEFAULT_FACE_PADDING_FRACTION = 0.18f
     const val DEFAULT_GRID_CELL_PADDING_FRACTION = 0.015f
-    const val EXTERIOR_STATIONARY_DIFF_THRESHOLD = 0.04f
-    const val DEFAULT_REGION_TTL_MS = 350L
+    const val PERIMETER_STATIONARY_DIFF_THRESHOLD = 0.065f
+    const val EXTERIOR_STATIONARY_DIFF_THRESHOLD = 0.055f
+    const val DEFAULT_REGION_TTL_MS = 900L
     const val DEFAULT_LERP_FACTOR = 0.65f
     const val MANDATORY_EXPLICIT_NUDITY_FLOOR = 0.55f
     const val MAX_CONCURRENT_REGIONS = 16
@@ -281,6 +282,63 @@ object HaramBlurFilterLogic {
             HaramBlurOverlayStyle.GRAY -> 0xFF64748B.toInt()
             HaramBlurOverlayStyle.SKIN -> 0xFFD4A373.toInt()
         }
+    }
+
+    /**
+     * Executes a fast 2-pass horizontal and vertical box blur on [src] pixels,
+     * forcing every pixel alpha to 0xFF (100% solid opacity).
+     */
+    fun applyFastBoxBlur(src: Bitmap, radius: Int = 2): Bitmap {
+        val w = src.width
+        val h = src.height
+        if (w <= 2 || h <= 2) return src
+        val pixels = IntArray(w * h)
+        src.getPixels(pixels, 0, w, 0, 0, w, h)
+        val temp = IntArray(w * h)
+        val r = radius.coerceIn(1, 4)
+
+        // Pass 1: Horizontal box blur
+        for (y in 0 until h) {
+            val yOffset = y * w
+            for (x in 0 until w) {
+                var sumR = 0
+                var sumG = 0
+                var sumB = 0
+                var count = 0
+                for (dx in -r..r) {
+                    val nx = (x + dx).coerceIn(0, w - 1)
+                    val c = pixels[yOffset + nx]
+                    sumR += (c shr 16) and 0xFF
+                    sumG += (c shr 8) and 0xFF
+                    sumB += c and 0xFF
+                    count++
+                }
+                temp[yOffset + x] = (0xFF shl 24) or ((sumR / count) shl 16) or ((sumG / count) shl 8) or (sumB / count)
+            }
+        }
+
+        // Pass 2: Vertical box blur + force 0xFF alpha
+        for (x in 0 until w) {
+            for (y in 0 until h) {
+                var sumR = 0
+                var sumG = 0
+                var sumB = 0
+                var count = 0
+                for (dy in -r..r) {
+                    val ny = (y + dy).coerceIn(0, h - 1)
+                    val c = temp[ny * w + x]
+                    sumR += (c shr 16) and 0xFF
+                    sumG += (c shr 8) and 0xFF
+                    sumB += c and 0xFF
+                    count++
+                }
+                pixels[y * w + x] = (0xFF shl 24) or ((sumR / count) shl 16) or ((sumG / count) shl 8) or (sumB / count)
+            }
+        }
+
+        val result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        result.setPixels(pixels, 0, w, 0, 0, w, h)
+        return result
     }
 
     /**
@@ -531,12 +589,20 @@ class AntiFlickerRegionTracker(
 
         // CRITICAL ANTI-FLICKER SAFEGUARD:
         // If we already have active blur boxes on screen, the exterior page pixels outside those
-        // boxes have not changed (`exteriorDiff < 0.04f`), and no scroll event occurred,
+        // boxes have not changed (`exteriorDiff < 0.055f`), or individual regions are locked
+        // via perimeter diff, and no scroll event occurred,
         // keep existing boxes locked even if `matchedCandidates` is empty (due to self-occlusion),
         // while still merging/adding any newly discovered candidates in other grid cells!
-        if (activeRegions.isNotEmpty() && !scrollOccurred && exteriorDiff < stationaryExteriorDiffThreshold) {
+        val hasLockedRegions = activeRegions.any { it.id in lockedRegionIds }
+        if (activeRegions.isNotEmpty() && !scrollOccurred && (exteriorDiff < stationaryExteriorDiffThreshold || hasLockedRegions)) {
             for (i in activeRegions.indices) {
-                activeRegions[i] = activeRegions[i].copy(lastMatchedTimeMs = nowMs)
+                val isLocked = activeRegions[i].id in lockedRegionIds || exteriorDiff < stationaryExteriorDiffThreshold
+                if (isLocked) {
+                    activeRegions[i] = activeRegions[i].copy(lastMatchedTimeMs = nowMs)
+                }
+            }
+            if (matchedCandidates.isEmpty()) {
+                return activeRegions.toList()
             }
             for (cand in matchedCandidates) {
                 val expanded = HaramBlurFilterLogic.expandCandidateBoundingBox(cand)
@@ -610,13 +676,13 @@ class AntiFlickerRegionTracker(
         }
 
         // Retain per-region locked boxes (whose 4px exterior perimeter did not change) and
-        // recently seen regions within the 350ms TTL when no scroll occurred
+        // recently seen regions within the 900ms TTL when no scroll occurred
         if (!scrollOccurred) {
             for (existing in activeRegions) {
                 if (updatedList.size >= HaramBlurFilterLogic.MAX_CONCURRENT_REGIONS) break
                 if (existing.id in usedExistingIds) continue
                 val isPerRegionLocked = existing.id in lockedRegionIds
-                val isWithinTtl = exteriorDiff < 0.12f && (nowMs - existing.lastMatchedTimeMs) <= ttlMs
+                val isWithinTtl = (exteriorDiff < 0.12f || isPerRegionLocked) && (nowMs - existing.lastMatchedTimeMs) <= ttlMs
                 if (isPerRegionLocked || isWithinTtl) {
                     val refreshed = if (isPerRegionLocked) {
                         existing.copy(lastMatchedTimeMs = nowMs)

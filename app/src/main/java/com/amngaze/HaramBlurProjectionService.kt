@@ -89,6 +89,16 @@ class HaramBlurProjectionService : Service() {
     private val patchRestoreCanvas = android.graphics.Canvas()
     private val patchRect = android.graphics.Rect()
 
+    private var pendingLatestBitmap: Bitmap? = null
+    private val pendingFrameLock = Any()
+    private val hasPendingSettledFrame = AtomicBoolean(false)
+
+    private val stationaryVerificationRunnable = Runnable {
+        workerHandler?.post {
+            checkAndProcessPendingFrame(isStationaryVerification = true)
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         moderationEngine = ContentModerationEngine(this)
@@ -201,18 +211,80 @@ class HaramBlurProjectionService : Service() {
             null
         } ?: return
 
+        var extractedBitmap: Bitmap? = null
+        try {
+            val plane = image.planes.firstOrNull() ?: return
+            val buffer = plane.buffer
+            val pixelStride = plane.pixelStride
+            val rowStride = plane.rowStride
+            val rowPadding = rowStride - pixelStride * CAPTURE_WIDTH
+
+            val paddedWidth = CAPTURE_WIDTH + (rowPadding / pixelStride).coerceAtLeast(0)
+            val rawBitmap = Bitmap.createBitmap(paddedWidth, CAPTURE_HEIGHT, Bitmap.Config.ARGB_8888)
+            buffer.rewind()
+            rawBitmap.copyPixelsFromBuffer(buffer)
+            extractedBitmap = if (paddedWidth != CAPTURE_WIDTH) {
+                val cropped = Bitmap.createBitmap(rawBitmap, 0, 0, CAPTURE_WIDTH, CAPTURE_HEIGHT)
+                rawBitmap.recycle()
+                cropped
+            } else {
+                rawBitmap
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Error extracting bitmap from Image", t)
+        } finally {
+            try {
+                image.close()
+            } catch (_: Throwable) {
+            }
+        }
+
+        if (extractedBitmap == null) return
+
+        synchronized(pendingFrameLock) {
+            pendingLatestBitmap?.recycle()
+            pendingLatestBitmap = extractedBitmap
+            hasPendingSettledFrame.set(true)
+        }
+
+        // Schedule / debounce stationary verification at +250ms whenever frames arrive
+        workerHandler?.removeCallbacks(stationaryVerificationRunnable)
+        workerHandler?.postDelayed(stationaryVerificationRunnable, 250L)
+
+        checkAndProcessPendingFrame(isStationaryVerification = false)
+    }
+
+    private fun checkAndProcessPendingFrame(isStationaryVerification: Boolean = false) {
         val now = SystemClock.elapsedRealtime()
         val scrollOccurred = HaramBlurRuntimeBus.consumeScrollFlag()
         val minInterval = if (scrollOccurred) SCROLL_FRAME_INTERVAL_MS else MIN_FRAME_INTERVAL_MS
-        if ((now - lastFrameProcessedTimeMs) < minInterval ||
-            !isFrameProcessing.compareAndSet(false, true)
-        ) {
-            image.close()
+
+        if (!isStationaryVerification && (now - lastFrameProcessedTimeMs) < minInterval) {
             return
         }
-        lastFrameProcessedTimeMs = now
 
-        var frameBitmap: Bitmap? = null
+        if (!isFrameProcessing.compareAndSet(false, true)) {
+            return
+        }
+
+        val frameBitmap: Bitmap?
+        synchronized(pendingFrameLock) {
+            frameBitmap = pendingLatestBitmap
+            pendingLatestBitmap = null
+            hasPendingSettledFrame.set(false)
+        }
+
+        if (frameBitmap == null) {
+            isFrameProcessing.set(false)
+            return
+        }
+
+        lastFrameProcessedTimeMs = now
+        processFrameBitmap(frameBitmap, scrollOccurred)
+    }
+
+    private fun processFrameBitmap(frameBitmap: Bitmap, scrollOccurred: Boolean) {
+        val now = SystemClock.elapsedRealtime()
         try {
             val fgPkg = HaramBlurRuntimeBus.activeForegroundPackage.value
             val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -249,24 +321,6 @@ class HaramBlurProjectionService : Service() {
                     }
                     return
                 }
-            }
-
-            val plane = image.planes.firstOrNull() ?: return
-            val buffer = plane.buffer
-            val pixelStride = plane.pixelStride
-            val rowStride = plane.rowStride
-            val rowPadding = rowStride - pixelStride * CAPTURE_WIDTH
-
-            val paddedWidth = CAPTURE_WIDTH + (rowPadding / pixelStride).coerceAtLeast(0)
-            val rawBitmap = Bitmap.createBitmap(paddedWidth, CAPTURE_HEIGHT, Bitmap.Config.ARGB_8888)
-            buffer.rewind()
-            rawBitmap.copyPixelsFromBuffer(buffer)
-            frameBitmap = if (paddedWidth != CAPTURE_WIDTH) {
-                val cropped = Bitmap.createBitmap(rawBitmap, 0, 0, CAPTURE_WIDTH, CAPTURE_HEIGHT)
-                rawBitmap.recycle()
-                cropped
-            } else {
-                rawBitmap
             }
 
             val targetGender = HaramBlurTargetGender.entries.getOrElse(
@@ -309,7 +363,7 @@ class HaramBlurProjectionService : Service() {
                         normRect = region.rectF,
                         borderPx = 4
                     )
-                    if (localPerimeterDiff < HaramBlurFilterLogic.EXTERIOR_STATIONARY_DIFF_THRESHOLD ||
+                    if (localPerimeterDiff < HaramBlurFilterLogic.PERIMETER_STATIONARY_DIFF_THRESHOLD ||
                         exteriorDiff < HaramBlurFilterLogic.EXTERIOR_STATIONARY_DIFF_THRESHOLD
                     ) {
                         lockedRegionIds.add(region.id)
@@ -379,7 +433,7 @@ class HaramBlurProjectionService : Service() {
                 lockedRegionIds = lockedRegionIds
             )
 
-            // Attach downscaled 8x8 previewPatch from clean reference frame for PIXELATE / BLUR styles.
+            // Attach downscaled 12x12 previewPatch with 2-pass box blur from clean reference frame for PIXELATE / BLUR styles.
             // If a locked region already has a valid unrecycled previewPatch, keep its existing clean patch
             // so stationary locked regions never overwrite their clean preview with the drawn overlay.
             val regionsWithPatches = if (updatedRegions.isNotEmpty() &&
@@ -403,11 +457,15 @@ class HaramBlurProjectionService : Service() {
                         val patch = try {
                             if (w > 4 && h > 4) {
                                 val sub = Bitmap.createBitmap(cleanSource, cropL, cropT, w, h)
-                                val scaled = Bitmap.createScaledBitmap(sub, 8, 8, true)
+                                val scaled = Bitmap.createScaledBitmap(sub, 12, 12, true)
                                 if (sub !== cleanSource && !sub.isRecycled) {
                                     sub.recycle()
                                 }
-                                scaled
+                                val blurred = HaramBlurFilterLogic.applyFastBoxBlur(scaled, radius = 2)
+                                if (blurred !== scaled && !scaled.isRecycled) {
+                                    scaled.recycle()
+                                }
+                                blurred
                             } else null
                         } catch (_: Throwable) {
                             null
@@ -429,14 +487,17 @@ class HaramBlurProjectionService : Service() {
             Log.e(TAG, "Error processing HaramBlur projection frame", t)
         } finally {
             try {
-                frameBitmap?.recycle()
-            } catch (_: Throwable) {
-            }
-            try {
-                image.close()
+                frameBitmap.recycle()
             } catch (_: Throwable) {
             }
             isFrameProcessing.set(false)
+
+            // Drain any pending settled frame that arrived while we were processing
+            if (hasPendingSettledFrame.get()) {
+                workerHandler?.post {
+                    checkAndProcessPendingFrame(isStationaryVerification = false)
+                }
+            }
         }
     }
 
@@ -465,6 +526,16 @@ class HaramBlurProjectionService : Service() {
         } catch (_: Throwable) {
         }
         lastCleanFrameBitmap = null
+
+        synchronized(pendingFrameLock) {
+            try {
+                pendingLatestBitmap?.recycle()
+            } catch (_: Throwable) {
+            }
+            pendingLatestBitmap = null
+            hasPendingSettledFrame.set(false)
+        }
+        workerHandler?.removeCallbacks(stationaryVerificationRunnable)
 
         regionTracker.clearAll()
         previousExteriorSig = null
