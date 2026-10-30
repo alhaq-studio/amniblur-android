@@ -73,6 +73,7 @@ secrets {
 dependencies {
   implementation("com.google.ai.edge.litert:litert:1.0.1")
   implementation("com.google.ai.edge.litert:litert-gpu:1.0.1")
+  implementation("com.google.mlkit:face-detection:16.1.7")
   implementation(platform(libs.androidx.compose.bom))
   // implementation(platform(libs.firebase.bom))
   // implementation(libs.accompanist.permissions)

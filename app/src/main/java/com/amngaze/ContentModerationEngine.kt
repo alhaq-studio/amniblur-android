@@ -15,7 +15,13 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
+import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.face.FaceDetection
+import com.google.mlkit.vision.face.FaceDetector
+import com.google.mlkit.vision.face.FaceDetectorOptions
 
 /**
  * Multi-crop / whole-screen classification result returned by [ContentModerationEngine].
@@ -333,9 +339,85 @@ class ContentModerationEngine(private val context: Context) {
                             b.gender != DetectedGender.UNKNOWN &&
                             a.gender != b.gender
                         if (!incompatibleGender) {
-                            val iou = HaramBlurFilterLogic.computeIoU(a.normalizedRect, b.normalizedRect)
-                            val edgeOverlap = hasSharedEdgeOverlap(a.normalizedRect, b.normalizedRect)
-                            if (iou >= 0.15f || edgeOverlap) {
+                            val bothFaceFreeGridCells = a.isGridCell && b.isGridCell &&
+                                a.gender == DetectedGender.UNKNOWN && b.gender == DetectedGender.UNKNOWN
+                            val isVerticalGridRelation = bothFaceFreeGridCells && (
+                                maxOf(a.normalizedRect.top, b.normalizedRect.top) >= minOf(a.normalizedRect.bottom, b.normalizedRect.bottom) - 0.05f ||
+                                kotlin.math.abs(a.normalizedRect.centerY() - b.normalizedRect.centerY()) > minOf(a.normalizedRect.height(), b.normalizedRect.height()) * 0.5f
+                            )
+
+                            if (!isVerticalGridRelation) {
+                                val iou = HaramBlurFilterLogic.computeIoU(a.normalizedRect, b.normalizedRect)
+                                val edgeOverlap = hasSharedEdgeOverlap(a.normalizedRect, b.normalizedRect)
+                                if (iou >= 0.15f || edgeOverlap) {
+                                    mergeI = i
+                                    mergeJ = j
+                                    changed = true
+                                    break@outer
+                                }
+                            }
+                        }
+                    }
+                }
+                if (changed) {
+                    val a = current[mergeI]
+                    val b = current[mergeJ]
+                    val mergedRect = android.graphics.RectF(
+                        minOf(a.normalizedRect.left, b.normalizedRect.left),
+                        minOf(a.normalizedRect.top, b.normalizedRect.top),
+                        maxOf(a.normalizedRect.right, b.normalizedRect.right),
+                        maxOf(a.normalizedRect.bottom, b.normalizedRect.bottom)
+                    )
+                    val mergedGender = if (a.gender != DetectedGender.UNKNOWN) a.gender else b.gender
+                    val mergedCandidate = CandidateBlurBox(
+                        normalizedRect = mergedRect,
+                        gender = mergedGender,
+                        genderConfidence = maxOf(a.genderConfidence, b.genderConfidence),
+                        nsfwConfidence = maxOf(a.nsfwConfidence, b.nsfwConfidence),
+                        explicitPornNudityConfidence = maxOf(a.explicitPornNudityConfidence, b.explicitPornNudityConfidence),
+                        revealingSkinConfidence = maxOf(a.revealingSkinConfidence, b.revealingSkinConfidence),
+                        isGridCell = a.isGridCell && b.isGridCell
+                    )
+                    current.removeAt(mergeJ)
+                    current.removeAt(mergeI)
+                    current.add(mergedCandidate)
+                }
+            }
+            return current
+        }
+
+        /**
+         * Merges adjacent detected faces on the same horizontal photo card (like multi-person group photos
+         * or carousel image cards) into a clean, card-bounded box:
+         * - Horizontal gap < 1.8 * faceWidth
+         * - Vertical overlap > 0.30f
+         * - Compatible gender (not conflicting male vs female)
+         */
+        fun mergeAdjacentCardFaces(candidates: List<CandidateBlurBox>): List<CandidateBlurBox> {
+            if (candidates.size <= 1) return candidates
+            val current = candidates.toMutableList()
+            var changed = true
+            while (changed) {
+                changed = false
+                var mergeI = -1
+                var mergeJ = -1
+                outer@ for (i in 0 until current.size) {
+                    for (j in i + 1 until current.size) {
+                        val a = current[i]
+                        val b = current[j]
+                        val incompatibleGender = a.gender != DetectedGender.UNKNOWN &&
+                            b.gender != DetectedGender.UNKNOWN &&
+                            a.gender != b.gender
+                        if (!incompatibleGender) {
+                            val rectA = a.normalizedRect
+                            val rectB = b.normalizedRect
+                            val faceWidth = minOf(rectA.width(), rectB.width()).coerceAtLeast(0.01f)
+                            val horizontalDistance = maxOf(0f, maxOf(rectA.left, rectB.left) - minOf(rectA.right, rectB.right))
+                            val verticalIntersection = minOf(rectA.bottom, rectB.bottom) - maxOf(rectA.top, rectB.top)
+                            val minHeight = minOf(rectA.height(), rectB.height()).coerceAtLeast(0.01f)
+                            val verticalOverlap = if (verticalIntersection > 0f) verticalIntersection / minHeight else 0f
+
+                            if (horizontalDistance < 1.8f * faceWidth && verticalOverlap > 0.30f) {
                                 mergeI = i
                                 mergeJ = j
                                 changed = true
@@ -361,7 +443,7 @@ class ContentModerationEngine(private val context: Context) {
                         nsfwConfidence = maxOf(a.nsfwConfidence, b.nsfwConfidence),
                         explicitPornNudityConfidence = maxOf(a.explicitPornNudityConfidence, b.explicitPornNudityConfidence),
                         revealingSkinConfidence = maxOf(a.revealingSkinConfidence, b.revealingSkinConfidence),
-                        isGridCell = a.isGridCell && b.isGridCell
+                        isGridCell = false
                     )
                     current.removeAt(mergeJ)
                     current.removeAt(mergeI)
@@ -556,6 +638,23 @@ class ContentModerationEngine(private val context: Context) {
             } catch (_: Throwable) {
                 false
             }
+        }
+    }
+
+    private var mlKitFaceDetector: FaceDetector? = null
+
+    init {
+        try {
+            val options = FaceDetectorOptions.Builder()
+                .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+                .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_NONE)
+                .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_NONE)
+                .setMinFaceSize(0.035f)
+                .build()
+            mlKitFaceDetector = FaceDetection.getClient(options)
+        } catch (t: Throwable) {
+            Log.w(TAG, "ML Kit FaceDetector initialization failed; fallback to legacy FaceDetector", t)
+            mlKitFaceDetector = null
         }
     }
 
@@ -1204,17 +1303,45 @@ class ContentModerationEngine(private val context: Context) {
     @Synchronized
     fun detectRegionalBlurCandidates(
         frameBitmap: Bitmap,
-        gridRows: Int = 3,
-        gridCols: Int = 3
+        gridRows: Int = 2,
+        gridCols: Int = 2
     ): List<CandidateBlurBox> {
         val w = frameBitmap.width
         val h = frameBitmap.height
         if (w <= 16 || h <= 16) return emptyList()
 
         val faceRects = mutableListOf<android.graphics.RectF>()
+        var mlKitSucceeded = false
 
-        // 1. Multi-face detection (maxFaces = 12) on an even-width RGB_565 full frame + 2x2 sub-quadrants
-        var rgb565: Bitmap? = null
+        // 1. Primary: Bundled On-Device ML Kit Face Detection (FAST mode, minFaceSize = 0.035f)
+        val mlDetector = mlKitFaceDetector
+        if (mlDetector != null) {
+            try {
+                val inputImage = InputImage.fromBitmap(frameBitmap, 0)
+                val task = mlDetector.process(inputImage)
+                val mlFaces = Tasks.await(task, 120, TimeUnit.MILLISECONDS)
+                val bw = w.toFloat()
+                val bh = h.toFloat()
+                for (face in mlFaces) {
+                    val bounds = face.boundingBox
+                    val left = (bounds.left / bw).coerceIn(0f, 1f)
+                    val top = (bounds.top / bh).coerceIn(0f, 1f)
+                    val right = (bounds.right / bw).coerceIn(0f, 1f)
+                    val bottom = (bounds.bottom / bh).coerceIn(0f, 1f)
+                    if (right - left > 0.025f && bottom - top > 0.025f) {
+                        faceRects.add(android.graphics.RectF(left, top, right, bottom))
+                    }
+                }
+                mlKitSucceeded = true
+            } catch (t: Throwable) {
+                Log.w(TAG, "ML Kit FaceDetector execution failed; falling back to android.media.FaceDetector", t)
+                mlKitSucceeded = false
+            }
+        }
+
+        // Fallback: Legacy android.media.FaceDetector (keeps JVM Robolectric tests and offline fallback working)
+        if (!mlKitSucceeded) {
+            var rgb565: Bitmap? = null
         try {
             val evenW = (w and 1.inv()).coerceAtLeast(2)
             val srcFor565 = if (evenW != w) {
@@ -1306,56 +1433,49 @@ class ContentModerationEngine(private val context: Context) {
             } catch (_: Throwable) {
             }
         }
+        }
 
-        val results = mutableListOf<CandidateBlurBox>()
+        val faceCandidates = mutableListOf<CandidateBlurBox>()
 
         if (faceRects.isNotEmpty()) {
-            // Evaluate each localized face AND its linked body/skin region directly below the face
             for (faceRect in faceRects) {
+                // Classify the face crop (128x128 padded by +25% around the head) using GENDER_FILTER
+                val padX = faceRect.width() * 0.25f
+                val padY = faceRect.height() * 0.25f
+                val headCropRect = android.graphics.RectF(
+                    (faceRect.left - padX).coerceIn(0f, 1f),
+                    (faceRect.top - padY).coerceIn(0f, 1f),
+                    (faceRect.right + padX).coerceIn(0f, 1f),
+                    (faceRect.bottom + padY).coerceIn(0f, 1f)
+                )
                 val faceCandidate = cropAndClassifyRegion(
                     frameBitmap = frameBitmap,
-                    normRect = faceRect,
+                    normRect = headCropRect,
                     isFaceAnchor = true,
                     inheritedGender = null,
                     inheritedGenderConf = 0f,
                     isGridCell = false
                 )
                 if (faceCandidate != null) {
-                    results.add(faceCandidate)
-
-                    // Check the subject-linked torso / exposed-skin region below this face
-                    val faceW = faceRect.width()
-                    val faceH = faceRect.height()
-                    val bodyTop = (faceRect.bottom - faceH * 0.10f).coerceIn(0f, 0.90f)
-                    val bodyBottom = (faceRect.bottom + faceH * 2.15f).coerceIn(bodyTop + 0.06f, 0.96f)
-                    val bodyLeft = (faceRect.left - faceW * 0.40f).coerceIn(0f, 0.92f)
-                    val bodyRight = (faceRect.right + faceW * 0.40f).coerceIn(bodyLeft + 0.06f, 1f)
-
-                    if (bodyBottom - bodyTop >= 0.08f && bodyRight - bodyLeft >= 0.08f) {
-                        val bodyRect = android.graphics.RectF(bodyLeft, bodyTop, bodyRight, bodyBottom)
-                        val bodyCandidate = cropAndClassifyRegion(
-                            frameBitmap = frameBitmap,
-                            normRect = bodyRect,
-                            isFaceAnchor = false,
-                            inheritedGender = faceCandidate.gender,
-                            inheritedGenderConf = faceCandidate.genderConfidence,
-                            isGridCell = false
-                        )
-                        if (bodyCandidate != null &&
-                            (bodyCandidate.revealingSkinConfidence >= 0.28f ||
-                                bodyCandidate.explicitPornNudityConfidence >= 0.35f)
-                        ) {
-                            results.add(bodyCandidate)
-                        }
-                    }
+                    // Expand detected face to cover full head + hair (+22% left/right/top) and upper torso (+110% downward)
+                    val fw = faceRect.width()
+                    val fh = faceRect.height()
+                    val expandedBox = android.graphics.RectF(
+                        (faceRect.left - fw * 0.22f).coerceIn(0f, 1f),
+                        (faceRect.top - fh * 0.22f).coerceIn(0f, 1f),
+                        (faceRect.right + fw * 0.22f).coerceIn(0f, 1f),
+                        (faceRect.bottom + fh * 1.10f).coerceIn(0f, 1f)
+                    )
+                    faceCandidates.add(faceCandidate.copy(normalizedRect = expandedBox))
                 }
             }
         }
 
-        // 2. Spatial Multi-Cell Grid Decomposition (e.g., 3x3 / 2x3 / 2x2 across active content area 0.08f..0.92f)
-        //    Evaluates every unverified grid cell independently so multi-column photo/video grids
-        //    (Instagram Explore, TikTok/Reels grid, Google Images, YouTube thumbnails) receive
-        //    simultaneous per-tile blur boxes without merging across safe tiles.
+        val mergedCardFaces = mergeAdjacentCardFaces(faceCandidates)
+        val results = mutableListOf<CandidateBlurBox>()
+        results.addAll(mergedCardFaces)
+
+        // 2. Spatial Multi-Cell Grid Decomposition (default 2x2 = 4 cells)
         val gridCells = generateSpatialGridCells(
             rows = gridRows,
             cols = gridCols,
@@ -1365,9 +1485,31 @@ class ContentModerationEngine(private val context: Context) {
         for (cellRect in gridCells) {
             if (results.size >= HaramBlurFilterLogic.MAX_CONCURRENT_REGIONS) break
             val alreadyCovered = results.any { existing ->
-                HaramBlurFilterLogic.computeIoU(existing.normalizedRect, cellRect) >= 0.48f
+                HaramBlurFilterLogic.computeIoU(existing.normalizedRect, cellRect) >= 0.30f
             }
             if (alreadyCovered) continue
+
+            // Fast skin pre-check: only run neural NSFW inference on uncovered cells with estimateSkinPixelRatio >= 0.18f
+            val cropL = (cellRect.left * w).toInt().coerceIn(0, w - 2)
+            val cropT = (cellRect.top * h).toInt().coerceIn(0, h - 2)
+            val cropW = ((cellRect.right - cellRect.left) * w).toInt().coerceIn(1, w - cropL)
+            val cropH = ((cellRect.bottom - cellRect.top) * h).toInt().coerceIn(1, h - cropT)
+            var previewBmp: Bitmap? = null
+            val skinRatio = try {
+                if (cropW > 4 && cropH > 4) {
+                    previewBmp = Bitmap.createBitmap(frameBitmap, cropL, cropT, cropW, cropH)
+                    estimateSkinPixelRatio(previewBmp)
+                } else 0f
+            } catch (_: Throwable) {
+                0f
+            } finally {
+                try {
+                    previewBmp?.recycle()
+                } catch (_: Throwable) {
+                }
+            }
+
+            if (skinRatio < 0.18f) continue
 
             val verifiedFaceInCell = results.firstOrNull { existing ->
                 !existing.isGridCell &&
@@ -1652,6 +1794,12 @@ class ContentModerationEngine(private val context: Context) {
 
     @Synchronized
     fun close() {
+        try {
+            mlKitFaceDetector?.close()
+        } catch (_: Throwable) {
+        } finally {
+            mlKitFaceDetector = null
+        }
         try {
             for (interp in interpreters.values) {
                 try {

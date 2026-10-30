@@ -100,13 +100,17 @@ class RegionalBlurOverlayView(context: Context) : View(context) {
                 HaramBlurOverlayStyle.SKIN -> {
                     // 100% solid opaque (alpha = 255) rounded rect (#FF000000, #FF64748B, #FFD4A373)
                     boxFillPaint.color = HaramBlurFilterLogic.overlayColorArgb(overlayStyle, effectStrength)
+                    boxFillPaint.alpha = 255
                     canvas.drawRoundRect(screenRect, cornerRadius, cornerRadius, boxFillPaint)
+                    borderPaint.color = 0xFF475569.toInt()
+                    borderPaint.alpha = 255
                     canvas.drawRoundRect(screenRect, cornerRadius, cornerRadius, borderPaint)
                 }
 
                 HaramBlurOverlayStyle.PIXELATE -> {
                     // 1. Solid backing fill 100% opaque alpha = 255 (#FF0F172A)
                     boxFillPaint.color = 0xFF0F172A.toInt()
+                    boxFillPaint.alpha = 255
                     canvas.drawRoundRect(screenRect, cornerRadius, cornerRadius, boxFillPaint)
 
                     // 2. Mosaic grid whose tile size scales with Effect Strength (1..10) (12dp at 1 up to 38dp at 10)
@@ -165,12 +169,14 @@ class RegionalBlurOverlayView(context: Context) : View(context) {
                                     finalB = ((b * 0.55f) + (luma * 0.45f)).toInt().coerceIn(25, 195)
                                 }
                                 mosaicBlockPaint.color = Color.argb(255, finalR, finalG, finalB)
+                                mosaicBlockPaint.alpha = 255
                             } else {
                                 mosaicBlockPaint.color = when ((row * 3 + col * 5) % 3) {
                                     0 -> Color.argb(255, 30, 41, 59)
                                     1 -> Color.argb(255, 51, 65, 85)
                                     else -> Color.argb(255, 39, 52, 73)
                                 }
+                                mosaicBlockPaint.alpha = 255
                             }
                             canvas.drawRect(x, y, nextX, nextY, mosaicBlockPaint)
                             x = nextX
@@ -180,12 +186,15 @@ class RegionalBlurOverlayView(context: Context) : View(context) {
                         row++
                     }
                     canvas.restoreToCount(saveCount)
+                    borderPaint.color = 0xFF475569.toInt()
+                    borderPaint.alpha = 255
                     canvas.drawRoundRect(screenRect, cornerRadius, cornerRadius, borderPaint)
                 }
 
                 HaramBlurOverlayStyle.BLUR -> {
                     // 1. 255 opaque #FF1E293B backing rect
                     boxFillPaint.color = 0xFF1E293B.toInt()
+                    boxFillPaint.alpha = 255
                     canvas.drawRoundRect(screenRect, cornerRadius, cornerRadius, boxFillPaint)
 
                     val saveCount = canvas.save()
@@ -195,17 +204,19 @@ class RegionalBlurOverlayView(context: Context) : View(context) {
 
                     val patch = region.previewPatch
                     if (patch != null && !patch.isRecycled) {
-                        // Heavily downscaled patch upscaled with FILTER_BITMAP_FLAG
+                        filterBitmapPaint.alpha = 255
                         canvas.drawBitmap(patch, null, screenRect, filterBitmapPaint)
-                        // Dark frosted tint overlay so no facial features or contours are ever visible
-                        frostLayerPaint.color = Color.argb(210, 20, 28, 42)
+                        frostLayerPaint.color = Color.argb(160, 20, 28, 42)
+                        frostLayerPaint.alpha = 160
                         canvas.drawRect(screenRect, frostLayerPaint)
                     } else {
-                        // Solid dark frosted texture without patch
                         frostLayerPaint.color = Color.argb(255, 30, 41, 59)
+                        frostLayerPaint.alpha = 255
                         canvas.drawRect(screenRect, frostLayerPaint)
                     }
                     canvas.restoreToCount(saveCount)
+                    borderPaint.color = 0xFF475569.toInt()
+                    borderPaint.alpha = 255
                     canvas.drawRoundRect(screenRect, cornerRadius, cornerRadius, borderPaint)
                 }
             }
@@ -238,6 +249,7 @@ class RegionalBlurWindowManager(private val context: Context) {
             return
         }
         val view = RegionalBlurOverlayView(context).apply {
+            alpha = 1.0f
             visibility = View.GONE
         }
         val windowType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -254,6 +266,7 @@ class RegionalBlurWindowManager(private val context: Context) {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
+            alpha = 1.0f
         }
         try {
             windowManager.addView(view, params)

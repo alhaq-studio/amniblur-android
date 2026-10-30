@@ -1127,6 +1127,214 @@ class AmnGazeLogicTest {
         assertEquals(DetectedGender.FEMALE, merged[0].gender)
         assertTrue("Merged box should span from top of boxA to bottom of boxB", merged[0].normalizedRect.top <= 0.10f && merged[0].normalizedRect.bottom >= 0.80f)
     }
+
+    @Test
+    fun testHaramBlurOverlayStylesAlphaIsAlwaysOpaque0xFF() {
+        for (style in HaramBlurOverlayStyle.entries) {
+            val styleAlpha = (style.argbColor ushr 24) and 0xFFL
+            assertEquals(
+                "Overlay style $style must have 0xFF alpha",
+                0xFFL,
+                styleAlpha
+            )
+            val singleArgb = HaramBlurFilterLogic.overlayColorArgb(style)
+            val singleAlpha = (singleArgb ushr 24) and 0xFF
+            assertEquals(
+                "overlayColorArgb(style) for $style must have 0xFF alpha",
+                0xFF,
+                singleAlpha
+            )
+            val computedArgb = HaramBlurFilterLogic.overlayColorArgb(style, 5)
+            val computedAlpha = (computedArgb ushr 24) and 0xFF
+            assertEquals(
+                "overlayColorArgb(style, 5) for $style must have 0xFF alpha",
+                0xFF,
+                computedAlpha
+            )
+        }
+    }
+
+    @Test
+    fun testStationaryLockedRegionRetentionAcrossConsecutiveEmptyFrames() {
+        val tracker = AntiFlickerRegionTracker()
+        val candidate = CandidateBlurBox(
+            normalizedRect = android.graphics.RectF(0.20f, 0.25f, 0.80f, 0.75f),
+            gender = DetectedGender.FEMALE,
+            genderConfidence = 0.90f,
+            nsfwConfidence = 0.30f
+        )
+
+        // Seed with candidate on frame 0
+        var regions = tracker.updateRegions(
+            candidates = listOf(candidate),
+            exteriorDiff = 0.15f,
+            scrollOccurred = false,
+            nowMs = 1_000L,
+            targetGender = HaramBlurTargetGender.FEMALE,
+            sensitivity = HaramBlurSensitivity.MEDIUM
+        )
+        assertEquals(1, regions.size)
+
+        // Verify that across 20 consecutive empty frames while stationary, regions stay locked
+        for (i in 1..20) {
+            regions = tracker.updateRegions(
+                candidates = emptyList(),
+                exteriorDiff = 0.02f,
+                scrollOccurred = false,
+                nowMs = 1_000L + (i * 100L),
+                targetGender = HaramBlurTargetGender.FEMALE,
+                sensitivity = HaramBlurSensitivity.MEDIUM
+            )
+            assertEquals("Stationary region must remain locked on frame $i", 1, regions.size)
+        }
+
+        // Verify that when exteriorDiff is high (0.15f > perimeterStationaryDiffThreshold 0.065f) e.g. due to video
+        // playing in another card, regions whose id in lockedRegionIds are unconditionally retained across 15 frames!
+        val lockedId = regions[0].id
+        for (i in 21..35) {
+            regions = tracker.updateRegions(
+                candidates = emptyList(),
+                exteriorDiff = 0.15f,
+                scrollOccurred = false,
+                nowMs = 1_000L + (i * 100L),
+                targetGender = HaramBlurTargetGender.FEMALE,
+                sensitivity = HaramBlurSensitivity.MEDIUM,
+                lockedRegionIds = setOf(lockedId)
+            )
+            assertEquals("Locked region must remain locked under high exteriorDiff on frame $i", 1, regions.size)
+            assertEquals("Locked region ID must match", lockedId, regions[0].id)
+        }
+
+        // Now trigger scroll without locked regions -> must immediately clear
+        val scrolledRegions = tracker.updateRegions(
+            candidates = emptyList(),
+            exteriorDiff = 0.02f,
+            scrollOccurred = true,
+            nowMs = 5_000L,
+            targetGender = HaramBlurTargetGender.FEMALE,
+            sensitivity = HaramBlurSensitivity.MEDIUM
+        )
+        assertTrue("Regions must be cleared immediately when scrollOccurred is true", scrolledRegions.isEmpty())
+    }
+
+    @Test
+    fun testPhotoCardAdjacentFacesMergeHorizontallyWithoutSpillingVertically() {
+        // 1. Two adjacent horizontal faces on a photo card
+        val face1 = CandidateBlurBox(
+            normalizedRect = android.graphics.RectF(0.15f, 0.20f, 0.35f, 0.40f),
+            gender = DetectedGender.FEMALE,
+            genderConfidence = 0.85f,
+            nsfwConfidence = 0.20f,
+            isGridCell = false
+        )
+        val face2 = CandidateBlurBox(
+            normalizedRect = android.graphics.RectF(0.40f, 0.22f, 0.60f, 0.42f),
+            gender = DetectedGender.FEMALE,
+            genderConfidence = 0.80f,
+            nsfwConfidence = 0.15f,
+            isGridCell = false
+        )
+        val mergedFaces = ContentModerationEngine.mergeAdjacentCardFaces(listOf(face1, face2))
+        assertEquals("Horizontal adjacent faces on photo card must merge into 1 box", 1, mergedFaces.size)
+        assertEquals(0.15f, mergedFaces[0].normalizedRect.left, 0.001f)
+        assertEquals(0.60f, mergedFaces[0].normalizedRect.right, 0.001f)
+
+        // 2. Two face-free grid cells vertically arranged (row 0, col 0 and row 1, col 0)
+        val topGridCell = CandidateBlurBox(
+            normalizedRect = android.graphics.RectF(0.10f, 0.10f, 0.50f, 0.48f),
+            gender = DetectedGender.UNKNOWN,
+            genderConfidence = 0f,
+            revealingSkinConfidence = 0.60f,
+            isGridCell = true
+        )
+        val bottomGridCell = CandidateBlurBox(
+            normalizedRect = android.graphics.RectF(0.10f, 0.50f, 0.50f, 0.88f),
+            gender = DetectedGender.UNKNOWN,
+            genderConfidence = 0f,
+            revealingSkinConfidence = 0.60f,
+            isGridCell = true
+        )
+        val mergedGridCells = ContentModerationEngine.mergeAdjacentPersonBoxes(listOf(topGridCell, bottomGridCell))
+        assertEquals("Face-free vertical grid cells must NOT merge into a single tall column", 2, mergedGridCells.size)
+
+        // 3. A verified gender cell and body skin cell of the same subject DO merge into a single person
+        val topFemaleGridCell = topGridCell.copy(gender = DetectedGender.FEMALE, genderConfidence = 0.80f)
+        val mixedGridCells = ContentModerationEngine.mergeAdjacentPersonBoxes(listOf(topFemaleGridCell, bottomGridCell))
+        assertEquals("Subject face/torso cell merges with revealing skin cell below it", 1, mixedGridCells.size)
+        assertEquals(DetectedGender.FEMALE, mixedGridCells[0].gender)
+
+        // 4. Two horizontal grid cells in the same row (col 0 and col 1) SHOULD merge horizontally
+        val rightGridCell = CandidateBlurBox(
+            normalizedRect = android.graphics.RectF(0.50f, 0.10f, 0.90f, 0.48f),
+            gender = DetectedGender.UNKNOWN,
+            genderConfidence = 0f,
+            revealingSkinConfidence = 0.60f,
+            isGridCell = true
+        )
+        val horizontalMerged = ContentModerationEngine.mergeAdjacentPersonBoxes(listOf(topGridCell, rightGridCell))
+        assertEquals("Horizontal adjacent grid cells in the same row should merge", 1, horizontalMerged.size)
+
+        // 5. A face candidate and an overlapping torso grid cell SHOULD merge
+        val faceBox = CandidateBlurBox(
+            normalizedRect = android.graphics.RectF(0.10f, 0.10f, 0.50f, 0.35f),
+            gender = DetectedGender.FEMALE,
+            genderConfidence = 0.90f,
+            nsfwConfidence = 0.10f,
+            isGridCell = false
+        )
+        val torsoCell = CandidateBlurBox(
+            normalizedRect = android.graphics.RectF(0.10f, 0.30f, 0.50f, 0.65f),
+            gender = DetectedGender.FEMALE,
+            genderConfidence = 0.80f,
+            revealingSkinConfidence = 0.50f,
+            isGridCell = true
+        )
+        val faceTorsoMerged = ContentModerationEngine.mergeAdjacentPersonBoxes(listOf(faceBox, torsoCell))
+        assertEquals("Face and torso grid cell should merge into single person candidate", 1, faceTorsoMerged.size)
+    }
+
+    @Test
+    fun testFastBoxBlurForcesOpaqueAlphaAndBlursPixels() {
+        val bmp = android.graphics.Bitmap.createBitmap(12, 12, android.graphics.Bitmap.Config.ARGB_8888)
+        // Set half to semi-transparent black, half to transparent red
+        for (y in 0 until 12) {
+            for (x in 0 until 12) {
+                if (x < 6) {
+                    bmp.setPixel(x, y, 0x55112233)
+                } else {
+                    bmp.setPixel(x, y, 0x00FF0000)
+                }
+            }
+        }
+
+        // Test forceOpaqueAlpha
+        val testBmp = bmp.copy(android.graphics.Bitmap.Config.ARGB_8888, true)
+        HaramBlurFilterLogic.forceOpaqueAlpha(testBmp)
+        for (y in 0 until 12) {
+            for (x in 0 until 12) {
+                val alpha = (testBmp.getPixel(x, y) ushr 24) and 0xFF
+                assertEquals(0xFF, alpha)
+            }
+        }
+        testBmp.recycle()
+
+        // Test fastBoxBlur
+        val blurred = HaramBlurFilterLogic.fastBoxBlur(bmp, radius = 2)
+        assertEquals(12, blurred.width)
+        assertEquals(12, blurred.height)
+        for (y in 0 until 12) {
+            for (x in 0 until 12) {
+                val alpha = (blurred.getPixel(x, y) ushr 24) and 0xFF
+                assertEquals("Fast box blur pixel ($x, $y) must have 0xFF alpha", 0xFF, alpha)
+            }
+        }
+        val middlePixel = blurred.getPixel(6, 6)
+        val middleRed = (middlePixel ushr 16) and 0xFF
+        assertTrue("Blended pixel should have red component from adjacent column", middleRed > 0)
+        bmp.recycle()
+        blurred.recycle()
+    }
 }
+
 
 

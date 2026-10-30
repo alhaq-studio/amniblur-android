@@ -42,8 +42,9 @@ data class TrackedBlurRegion(
 object HaramBlurFilterLogic {
     const val DEFAULT_FACE_PADDING_FRACTION = 0.18f
     const val DEFAULT_GRID_CELL_PADDING_FRACTION = 0.015f
-    const val EXTERIOR_STATIONARY_DIFF_THRESHOLD = 0.04f
-    const val DEFAULT_REGION_TTL_MS = 350L
+    const val PERIMETER_STATIONARY_DIFF_THRESHOLD = 0.065f
+    const val EXTERIOR_STATIONARY_DIFF_THRESHOLD = 0.055f
+    const val DEFAULT_REGION_TTL_MS = 900L
     const val DEFAULT_LERP_FACTOR = 0.65f
     const val MANDATORY_EXPLICIT_NUDITY_FLOOR = 0.55f
     const val MAX_CONCURRENT_REGIONS = 16
@@ -290,6 +291,92 @@ object HaramBlurFilterLogic {
         val rgb = overlayColorArgb(style) and 0x00FFFFFF
         return (255 shl 24) or rgb
     }
+
+    /**
+     * Forces 100% solid opaque alpha (0xFF) on all pixels of the given bitmap in place.
+     */
+    fun forceOpaqueAlpha(bitmap: Bitmap) {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) return
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        for (i in pixels.indices) {
+            pixels[i] = (0xFF shl 24) or (pixels[i] and 0x00FFFFFF)
+        }
+        bitmap.setPixels(pixels, 0, w, 0, 0, w, h)
+    }
+
+    /**
+     * Runs a fast 2-pass (horizontal + vertical) box blur on a small bitmap (e.g. 12x12 preview patch)
+     * and forces every output pixel alpha to 100% opaque 0xFF.
+     */
+    fun fastBoxBlur(src: Bitmap, radius: Int = 2): Bitmap {
+        val w = src.width
+        val h = src.height
+        if (w <= 0 || h <= 0) return src
+        val srcPixels = IntArray(w * h)
+        src.getPixels(srcPixels, 0, w, 0, 0, w, h)
+
+        for (i in srcPixels.indices) {
+            srcPixels[i] = (0xFF shl 24) or (srcPixels[i] and 0x00FFFFFF)
+        }
+
+        val tempPixels = IntArray(w * h)
+        val r = radius.coerceAtLeast(1)
+
+        // Pass 1: Horizontal box blur
+        for (y in 0 until h) {
+            val rowOffset = y * w
+            for (x in 0 until w) {
+                var redSum = 0
+                var greenSum = 0
+                var blueSum = 0
+                var count = 0
+                val minX = maxOf(0, x - r)
+                val maxX = minOf(w - 1, x + r)
+                for (kx in minX..maxX) {
+                    val pix = srcPixels[rowOffset + kx]
+                    redSum += (pix shr 16) and 0xFF
+                    greenSum += (pix shr 8) and 0xFF
+                    blueSum += pix and 0xFF
+                    count++
+                }
+                tempPixels[rowOffset + x] = (0xFF shl 24) or
+                    ((redSum / count) shl 16) or
+                    ((greenSum / count) shl 8) or
+                    (blueSum / count)
+            }
+        }
+
+        // Pass 2: Vertical box blur
+        val dstPixels = IntArray(w * h)
+        for (x in 0 until w) {
+            for (y in 0 until h) {
+                var redSum = 0
+                var greenSum = 0
+                var blueSum = 0
+                var count = 0
+                val minY = maxOf(0, y - r)
+                val maxY = minOf(h - 1, y + r)
+                for (ky in minY..maxY) {
+                    val pix = tempPixels[ky * w + x]
+                    redSum += (pix shr 16) and 0xFF
+                    greenSum += (pix shr 8) and 0xFF
+                    blueSum += pix and 0xFF
+                    count++
+                }
+                dstPixels[y * w + x] = (0xFF shl 24) or
+                    ((redSum / count) shl 16) or
+                    ((greenSum / count) shl 8) or
+                    (blueSum / count)
+            }
+        }
+
+        val result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        result.setPixels(dstPixels, 0, w, 0, 0, w, h)
+        return result
+    }
 }
 
 /**
@@ -305,6 +392,7 @@ object HaramBlurFilterLogic {
  */
 class AntiFlickerRegionTracker(
     val stationaryExteriorDiffThreshold: Float = HaramBlurFilterLogic.EXTERIOR_STATIONARY_DIFF_THRESHOLD,
+    val perimeterStationaryDiffThreshold: Float = HaramBlurFilterLogic.PERIMETER_STATIONARY_DIFF_THRESHOLD,
     val ttlMs: Long = HaramBlurFilterLogic.DEFAULT_REGION_TTL_MS,
     val lerpFactor: Float = HaramBlurFilterLogic.DEFAULT_LERP_FACTOR
 ) {
@@ -567,11 +655,6 @@ class AntiFlickerRegionTracker(
             return activeRegions.toList()
         }
 
-        if (scrollOccurred && matchedCandidates.isEmpty()) {
-            activeRegions.clear()
-            return emptyList()
-        }
-
         val updatedList = mutableListOf<TrackedBlurRegion>()
         val usedExistingIds = HashSet<Int>()
 
@@ -609,23 +692,21 @@ class AntiFlickerRegionTracker(
             }
         }
 
-        // Retain per-region locked boxes (whose 4px exterior perimeter did not change) and
-        // recently seen regions within the 350ms TTL when no scroll occurred
-        if (!scrollOccurred) {
-            for (existing in activeRegions) {
-                if (updatedList.size >= HaramBlurFilterLogic.MAX_CONCURRENT_REGIONS) break
-                if (existing.id in usedExistingIds) continue
-                val isPerRegionLocked = existing.id in lockedRegionIds
-                val isWithinTtl = exteriorDiff < 0.12f && (nowMs - existing.lastMatchedTimeMs) <= ttlMs
-                if (isPerRegionLocked || isWithinTtl) {
-                    val refreshed = if (isPerRegionLocked) {
-                        existing.copy(lastMatchedTimeMs = nowMs)
-                    } else {
-                        existing
-                    }
-                    updatedList.add(refreshed)
-                    usedExistingIds.add(existing.id)
+        // Unconditionally retain any existing region whose id in lockedRegionIds with lastMatchedTimeMs = nowMs,
+        // even if matchedCandidates is empty. Also retain recently seen regions within TTL when no scroll occurred.
+        for (existing in activeRegions) {
+            if (updatedList.size >= HaramBlurFilterLogic.MAX_CONCURRENT_REGIONS) break
+            if (existing.id in usedExistingIds) continue
+            val isPerRegionLocked = existing.id in lockedRegionIds
+            val isWithinTtl = !scrollOccurred && exteriorDiff < 0.12f && (nowMs - existing.lastMatchedTimeMs) <= ttlMs
+            if (isPerRegionLocked || isWithinTtl) {
+                val refreshed = if (isPerRegionLocked) {
+                    existing.copy(lastMatchedTimeMs = nowMs)
+                } else {
+                    existing
                 }
+                updatedList.add(refreshed)
+                usedExistingIds.add(existing.id)
             }
         }
 
@@ -714,6 +795,9 @@ object HaramBlurRuntimeBus {
     var lastScrollDeltaY: Float = 0f
         private set
 
+    @Volatile
+    var onEventOccurred: (() -> Unit)? = null
+
     fun setProjectionRunning(running: Boolean) {
         _isProjectionRunning.value = running
         if (!running) {
@@ -731,6 +815,7 @@ object HaramBlurRuntimeBus {
         }
         lastScrollDeltaY = deltaY
         pendingScrollFlag.set(true)
+        onEventOccurred?.invoke()
     }
 
     fun consumeScrollFlag(): Boolean {
@@ -745,6 +830,7 @@ object HaramBlurRuntimeBus {
         if (isIgnoredLauncherOrSystem) {
             _activeRegions.value = emptyList()
         }
+        onEventOccurred?.invoke()
     }
 
     fun postAutoRunReminder(packageName: String) {
