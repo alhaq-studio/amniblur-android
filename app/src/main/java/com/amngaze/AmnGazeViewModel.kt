@@ -48,8 +48,8 @@ class AmnGazeViewModel(application: Application) : AndroidViewModel(application)
             amnGazeShowBadge = prefs.getBoolean(PREFS_KEY_BLUR_SHOW_BADGE, true),
             amnGazeShowBorder = prefs.getBoolean(PREFS_KEY_BLUR_SHOW_BORDER, true),
             amnGazeModelType = ModerationModelType.entries.getOrElse(
-                prefs.getInt(PREFS_KEY_MODEL_TYPE, ModerationModelType.DEFAULT_NSFW.ordinal)
-            ) { ModerationModelType.DEFAULT_NSFW },
+                prefs.getInt(PREFS_KEY_MODEL_TYPE, ModerationModelType.QUANTIZED_NSFW.ordinal)
+            ) { ModerationModelType.QUANTIZED_NSFW },
             amnGazeHardBlockEnabled = prefs.getBoolean(PREFS_KEY_HARD_BLOCK_ENABLED, false),
             amnGazeHardBlockThreshold = prefs.getFloat(PREFS_KEY_HARD_BLOCK_THRESHOLD, 0.85f),
             blockIncognitoEnabled = prefs.getBoolean(PREFS_KEY_BLOCK_INCOGNITO, true),

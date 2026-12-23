@@ -100,6 +100,10 @@ fun AmnGazeApp(
 
     val isProtectionActive = isServiceConnected || isAccessibilityEnabled
 
+    LaunchedEffect(currentScreen) {
+        AmnGazeAccessibilityService.isInAppBrowserVisible = (currentScreen == Screen.IN_APP_BROWSER)
+    }
+
     val requestAccessibilitySetup = {
         if (state.hasAcceptedAccessibilityDisclosure) {
             openAccessibilitySettings(context)
@@ -339,7 +343,7 @@ fun ProminentDisclosureDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = "AmnGaze uses the Android AccessibilityService API to provide real-time, on-device protection against explicit content:",
+                    text = "AmniGaze uses the Android AccessibilityService API to provide real-time, on-device protection against explicit content:",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -420,11 +424,11 @@ fun RestrictedSettingsHelperDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "If Android greys out the AmnGaze Accessibility toggle with a \"Restricted setting\" notice, follow these 3 steps:",
+                    text = "If Android greys out the AmniGaze Accessibility toggle with a \"Restricted setting\" notice, follow these 3 steps:",
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Text(
-                    text = "Step 1: Tap \"Open App Info\" below to open AmnGaze system details.",
+                    text = "Step 1: Tap \"Open App Info\" below to open AmniGaze system details.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -434,7 +438,7 @@ fun RestrictedSettingsHelperDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "Step 3: Select \"Allow restricted settings\" and authenticate with your PIN or biometric, then enable AmnGaze in Accessibility Settings.",
+                    text = "Step 3: Select \"Allow restricted settings\" and authenticate with your PIN or biometric, then enable AmniGaze in Accessibility Settings.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -499,7 +503,7 @@ fun WelcomeScreen(
                 Spacer(modifier = Modifier.height(32.dp))
 
                 Text(
-                    text = "Welcome to AmnGaze AI Shield",
+                    text = "Welcome to AmniGaze AI Shield",
                     style = MaterialTheme.typography.headlineLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onBackground,
@@ -588,7 +592,7 @@ fun QuickSetupScreen(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "AmnGaze",
+                        text = "AmniGaze",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary
@@ -613,7 +617,7 @@ fun QuickSetupScreen(
                 )
 
                 Text(
-                    text = "Enable the AmnGaze Accessibility Shield for zero-flicker whole-screen curtain protection and instant URL interception.",
+                    text = "Enable the AmniGaze Accessibility Shield for zero-flicker whole-screen curtain protection and instant URL interception.",
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -939,7 +943,7 @@ fun MainDashboardScreen(
                             modifier = Modifier.size(24.dp)
                         )
                         Text(
-                            text = "AmnGaze AI Shield",
+                            text = "AmniGaze AI Shield",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
@@ -1142,7 +1146,7 @@ fun MainDashboardScreen(
                                     text = when {
                                         !state.isExplicitBlockerEnabled -> "Explicit Blocker paused by Master Toggle"
                                         isAmnGazeRunning -> "Fast-path URL filtering, multi-crop LiteRT vision & Curtain Shield active"
-                                        else -> "Enable AmnGaze in Android Accessibility Settings to activate protection"
+                                        else -> "Enable AmniGaze in Android Accessibility Settings to activate protection"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1150,9 +1154,12 @@ fun MainDashboardScreen(
                             }
 
                             Switch(
-                                checked = state.isExplicitBlockerEnabled,
+                                checked = state.isExplicitBlockerEnabled && isAmnGazeRunning,
                                 onCheckedChange = { shouldEnable ->
-                                    if (shouldEnable) {
+                                    if (!isAmnGazeRunning) {
+                                        // Cannot turn ON without Accessibility Service — show prominent disclosure first
+                                        onToggleAmnGaze()
+                                    } else if (shouldEnable) {
                                         viewModel.setExplicitBlockerEnabled(true)
                                     } else {
                                         runWithPinGate {
@@ -1206,188 +1213,6 @@ fun MainDashboardScreen(
             }
 
             if (state.isExplicitSettingsExpanded) {
-            // 2. Whole-Screen Curtain & Enforcement Live Preview Card
-            item {
-                val backdropColor = when (state.amnGazeCensorStyle) {
-                    BlurCensorStyle.FROSTED -> Color(0xFF1E293B)
-                    BlurCensorStyle.MOSAIC -> Color(0xFF172554)
-                    BlurCensorStyle.BLACK_BAR -> Color(0xFF070B14)
-                    BlurCensorStyle.GAUSSIAN_BLUR -> Color(0xFF0F172A)
-                }
-
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(176.dp),
-                    shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(containerColor = backdropColor),
-                    border = BorderStroke(
-                        width = if (state.amnGazeShowBorder) 2.dp else 1.dp,
-                        color = if (state.amnGazeShowBorder) Color(0xFFEF4444) else Color(0xFF334155)
-                    )
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(16.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier.align(Alignment.Center),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            if (state.amnGazeShowBadge) {
-                                Surface(
-                                    shape = RoundedCornerShape(99.dp),
-                                    color = Color(0x33EF4444),
-                                    border = BorderStroke(1.dp, Color(0x88EF4444))
-                                ) {
-                                    Text(
-                                        text = "AMNGAZE AI SHIELD ACTIVE",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFFF87171),
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
-                                    )
-                                }
-                            }
-
-                            Text(
-                                text = when (state.enforcementMode) {
-                                    EnforcementMode.CURTAIN_SHIELD -> "Full-Screen Curtain Shield (<2ms)"
-                                    EnforcementMode.HARD_EJECT -> "Bulldog Hard Eject + 3-Strike Lockout"
-                                },
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
-                            )
-
-                            Text(
-                                text = when (state.enforcementMode) {
-                                    EnforcementMode.CURTAIN_SHIELD ->
-                                        "Covers entire screen (#F20F172A + Blur) with Leave Safely & 30s Keyword Alert Snooze"
-                                    EnforcementMode.HARD_EJECT ->
-                                        "Strikes 1-2: Auto-Back | Strike 3 (within 5m): 15-Minute App Cooldown Lockout"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFFCBD5E1),
-                                textAlign = TextAlign.Center
-                            )
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(Color.Black.copy(alpha = 0.55f))
-                                .padding(horizontal = 12.dp, vertical = 4.dp)
-                        ) {
-                            val styleName = when (state.amnGazeCensorStyle) {
-                                BlurCensorStyle.FROSTED -> "Frosted Glass"
-                                BlurCensorStyle.MOSAIC -> "Mosaic Curtain"
-                                BlurCensorStyle.BLACK_BAR -> "Blackout Shield"
-                                BlurCensorStyle.GAUSSIAN_BLUR -> "Alert Pulse"
-                            }
-                            Text(
-                                text = "Whole-Screen Preview - $styleName",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.85f)
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 3. Enforcement Mode Selector (Curtain Shield vs. Bulldog Hard Eject)
-            item {
-                Text(
-                    "ENFORCEMENT MODE",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                    letterSpacing = 0.08.sp
-                )
-            }
-
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-                    )
-                ) {
-                    Column {
-                        EnforcementMode.entries.forEachIndexed { index, mode ->
-                            val (title, description, icon) = when (mode) {
-                                EnforcementMode.CURTAIN_SHIELD -> Triple(
-                                    "Curtain Shield Mode (Recommended)",
-                                    "Instant <2ms full-screen shield with 'Leave Page Safely' and child-safe 'Skip Keyword Alert for 30s' (visual AI & adult domain blocking remain 100% active).",
-                                    Icons.Default.VisibilityOff
-                                )
-                                EnforcementMode.HARD_EJECT -> Triple(
-                                    "Bulldog Hard Eject + 3-Strike Lockout",
-                                    "Immediately navigates back on Strikes 1-2, and locks the offending app for 15 minutes on Strike 3 within 5 minutes.",
-                                    Icons.Default.GppBad
-                                )
-                            }
-
-                            val isSelected = state.enforcementMode == mode
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { viewModel.updateEnforcementMode(mode) }
-                                    .background(
-                                        if (isSelected)
-                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
-                                        else Color.Transparent
-                                    )
-                                    .padding(horizontal = 16.dp, vertical = 14.dp)
-                                    .testTag("enforcement_mode_${mode.name}"),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                RadioButton(
-                                    selected = isSelected,
-                                    onClick = { viewModel.updateEnforcementMode(mode) },
-                                    colors = RadioButtonDefaults.colors(
-                                        selectedColor = MaterialTheme.colorScheme.primary
-                                    )
-                                )
-                                Spacer(Modifier.width(12.dp))
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = null,
-                                    tint = if (isSelected) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        title,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isSelected) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        description,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                            if (index < EnforcementMode.entries.size - 1) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
             // 4. Curtain Censor Style Selector
             item {
                 Text(
@@ -1552,17 +1377,13 @@ fun MainDashboardScreen(
                             icon = Icons.Default.Language,
                             title = "Layer 1: Fast-Path URL & 80k Domain Filter",
                             checked = state.urlFastPathEnabled,
-                            onCheckedChange = { viewModel.toggleUrlFastPath() }
-                        )
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                        )
-                        SettingsToggleRow(
-                            icon = Icons.Default.SlowMotionVideo,
-                            title = "Continuous Video & Media Heartbeat (1.5s)",
-                            checked = state.videoHeartbeatEnabled,
-                            onCheckedChange = { viewModel.toggleVideoHeartbeat() }
+                            onCheckedChange = {
+                                if (state.urlFastPathEnabled) {
+                                    runWithPinGate { viewModel.toggleUrlFastPath() }
+                                } else {
+                                    viewModel.toggleUrlFastPath()
+                                }
+                            }
                         )
                         HorizontalDivider(
                             modifier = Modifier.padding(horizontal = 16.dp),
@@ -1570,9 +1391,15 @@ fun MainDashboardScreen(
                         )
                         SettingsToggleRow(
                             icon = Icons.Default.Tune,
-                            title = "Include Revealing / Swimwear (Sexy 0.85x Weight)",
+                            title = "Strict Blocking (Revealing / Swimwear)",
                             checked = state.includeSexyInNsfwScore,
-                            onCheckedChange = { viewModel.toggleIncludeSexyScore() }
+                            onCheckedChange = {
+                                if (state.includeSexyInNsfwScore) {
+                                    runWithPinGate { viewModel.toggleIncludeSexyScore() }
+                                } else {
+                                    viewModel.toggleIncludeSexyScore()
+                                }
+                            }
                         )
                         HorizontalDivider(
                             modifier = Modifier.padding(horizontal = 16.dp),
@@ -1582,28 +1409,36 @@ fun MainDashboardScreen(
                             icon = Icons.Default.VpnLock,
                             title = "Block Incognito / Secure Windows",
                             checked = state.blockIncognitoEnabled,
-                            onCheckedChange = { viewModel.toggleBlockIncognito() }
+                            onCheckedChange = {
+                                if (state.blockIncognitoEnabled) {
+                                    runWithPinGate { viewModel.toggleBlockIncognito() }
+                                } else {
+                                    viewModel.toggleBlockIncognito()
+                                }
+                            }
                         )
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                        )
-                        SettingsToggleRow(
-                            icon = Icons.Default.Badge,
-                            title = "Show Curtain Shield Badge",
-                            checked = state.amnGazeShowBadge,
-                            onCheckedChange = { viewModel.toggleBlurBadge() }
-                        )
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                        )
-                        SettingsToggleRow(
-                            icon = Icons.Default.BorderStyle,
-                            title = "Animated Alert Border & Scanline",
-                            checked = state.amnGazeShowBorder,
-                            onCheckedChange = { viewModel.toggleBlurBorder() }
-                        )
+                        if (state.enforcementMode == EnforcementMode.CURTAIN_SHIELD) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                            )
+                            SettingsToggleRow(
+                                icon = Icons.Default.Badge,
+                                title = "Show Curtain Shield Badge",
+                                checked = state.amnGazeShowBadge,
+                                onCheckedChange = { viewModel.toggleBlurBadge() }
+                            )
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                            )
+                            SettingsToggleRow(
+                                icon = Icons.Default.BorderStyle,
+                                title = "Animated Alert Border & Scanline",
+                                checked = state.amnGazeShowBorder,
+                                onCheckedChange = { viewModel.toggleBlurBorder() }
+                            )
+                        }
                     }
                 }
             }
@@ -1648,18 +1483,9 @@ fun MainDashboardScreen(
                     }
                 }
             }
-            } // End of Module 1 (Explicit Content Blocker) Collapsible Settings
+            } // End of Explicit Content Blocker Collapsible Settings
 
-            // Module 2: HaramBlur Real-Time Regional Face & Figure Blur (MediaProjection + Accessibility Hybrid)
-            item {
-                HaramBlurMasterModuleCard(
-                    state = state,
-                    viewModel = viewModel,
-                    runWithPinGate = runWithPinGate
-                )
-            }
-
-            // 8. Privacy & Architecture Summary Footer
+            // Privacy & Architecture Summary Footer
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -1680,9 +1506,9 @@ fun MainDashboardScreen(
                         )
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            "AmnGaze runs 100% locally in RAM with zero cloud uploads. " +
-                                "Scroll-settled screenshots (180ms settle / 750ms ceiling), MediaProjection regional frames, and HardwareBuffers are recycled immediately after inference. " +
-                                "Engine automatically orchestrates Quantized NSFW (224x224), Default NSFW Verification (224x224), and Gender/Face Classification (128x128).",
+                            "AmniGaze runs 100% locally in RAM with zero cloud uploads. " +
+                                "Screenshots and HardwareBuffers are recycled immediately after inference " +
+                                "using the on-device Quantized NSFW MobileNetV2 model (224x224).",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

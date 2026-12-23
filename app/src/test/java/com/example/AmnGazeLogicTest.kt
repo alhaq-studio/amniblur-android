@@ -42,7 +42,7 @@ class AmnGazeLogicTest {
         assertTrue(state.amnGazeShowBorder)
         assertTrue(state.blockIncognitoEnabled)
         assertTrue(state.urlFastPathEnabled)
-        assertEquals(ModerationModelType.DEFAULT_NSFW, state.amnGazeModelType)
+        assertEquals(ModerationModelType.QUANTIZED_NSFW, state.amnGazeModelType)
     }
 
     @Test

@@ -42,7 +42,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  *   AOSP rate limits (`380ms` on API 31+, `1050ms` on API 30).
  * - Layer 3 (<2ms): Pre-allocated `TYPE_ACCESSIBILITY_OVERLAY` whole-screen shield supporting
  *   Curtain Shield Mode ("Leave Page Safely" / "False Positive - Unblur for 30s") and
- *   Bulldog Hard Eject Mode (Auto-Back on Strikes 1-2, 15-minute lockout + Home on Strike 3).
+ *   Unified enforcement flow (Curtain Shield overlay + 3-strike lockout with 15-minute cooldown).
  */
 class AmnGazeAccessibilityService : AccessibilityService() {
 
@@ -53,6 +53,14 @@ class AmnGazeAccessibilityService : AccessibilityService() {
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning
+
+        /**
+         * True only while the user is actively viewing the built-in WebView browser screen,
+         * allowing the global Accessibility Shield to protect the WebView without ever
+         * self-triggering on Settings or Dashboard UI.
+         */
+        @Volatile
+        var isInAppBrowserVisible: Boolean = false
 
         /**
          * Checks both the in-process connection state and Android's `ENABLED_ACCESSIBILITY_SERVICES`
@@ -128,14 +136,37 @@ class AmnGazeAccessibilityService : AccessibilityService() {
                 isScreenInteractive &&
                 pkg.isNotEmpty() &&
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-                isEligibleForVisualScan(pkg) &&
-                !overlayManager.isShieldVisible
+                isEligibleForVisualScan(pkg)
             ) {
-                executeScreenshotScan(pkg)
+                if (!overlayManager.isShieldVisible) {
+                    executeScreenshotScan(pkg)
+                }
                 mainHandler.postDelayed(this, scrollDebounceController.videoHeartbeatIntervalMs)
             } else {
                 isVideoHeartbeatActive = false
             }
+        }
+    }
+
+    private var lockoutCountdownPackage: String = ""
+
+    private val lockoutCountdownRunnable = object : Runnable {
+        override fun run() {
+            val pkg = lockoutCountdownPackage
+            if (!overlayManager.isShieldVisible || pkg.isEmpty()) {
+                return
+            }
+            val remainingMs = strikeLockoutManager.getRemainingLockoutMs(pkg, SystemClock.elapsedRealtime())
+            if (remainingMs <= 0L) {
+                overlayManager.hide()
+                return
+            }
+            val totalSeconds = (remainingMs / 1000L).coerceAtLeast(1L)
+            val minutes = totalSeconds / 60L
+            val seconds = totalSeconds % 60L
+            val formattedRemaining = String.format("%02d:%02d", minutes, seconds)
+            overlayManager.updateStrikeStatus("COOLDOWN ACTIVE - REMAINING: $formattedRemaining")
+            mainHandler.postDelayed(this, 1000L)
         }
     }
 
@@ -150,7 +181,7 @@ class AmnGazeAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         _isRunning.value = true
-        Log.i(TAG, "AmnGaze 3-Layer AccessibilityService connected.")
+        Log.i(TAG, "AmniGaze 3-Layer AccessibilityService connected.")
 
         powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
         refreshDetectedHomeLaunchers()
@@ -276,21 +307,6 @@ class AmnGazeAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val rawEventPkg = event?.packageName?.toString() ?: return
 
-        if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
-            val screenH = resources.displayMetrics.heightPixels.coerceAtLeast(640).toFloat()
-            val rawDeltaY = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                event.scrollDeltaY
-            } else {
-                0
-            }
-            val normDeltaY = if (rawDeltaY != 0) {
-                (-rawDeltaY.toFloat() / screenH).coerceIn(-0.40f, 0.40f)
-            } else {
-                0f
-            }
-            HaramBlurRuntimeBus.onScrollDetected(normDeltaY)
-        }
-
         // Ignore Accessibility events emitted by our own overlay window so we never self-trigger
         if (rawEventPkg == packageName && overlayManager.isShieldVisible) {
             val activeWindowPkg = try {
@@ -307,16 +323,10 @@ class AmnGazeAccessibilityService : AccessibilityService() {
         handleForegroundPackageObservation(rawEventPkg, event.eventType)
     }
 
-    private val autoRunReminderController = AutoRunReminderController()
-
     private fun handleForegroundPackageObservation(pkg: String, eventType: Int) {
         val isTransientIme = FastPathUrlAndKeywordScanner.isTransientInputMethodOverlay(pkg)
         if (!isTransientIme) {
             activeForegroundPackage = pkg
-            HaramBlurRuntimeBus.onForegroundPackageChanged(
-                packageName = pkg,
-                isIgnoredLauncherOrSystem = isIgnoredSystemOrSelfPackage(pkg)
-            )
         }
 
         // 1. CRITICAL: Immediately remove the overlay whenever the user is outside the app that triggered it!
@@ -336,26 +346,7 @@ class AmnGazeAccessibilityService : AccessibilityService() {
         val now = SystemClock.elapsedRealtime()
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-        // Check HaramBlur Auto-Run reminder when a window state changes to a user-selected app
-        if (!isTransientIme && eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            val isHaramBlurRunning = HaramBlurRuntimeBus.isProjectionRunning.value ||
-                prefs.getBoolean(PREFS_KEY_HARAMBLUR_ENABLED, false)
-            val rawAutoRun = prefs.getString(PREFS_KEY_HARAMBLUR_AUTO_RUN_PACKAGES, "") ?: ""
-            val autoRunSet = rawAutoRun.split(";").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-            if (autoRunReminderController.shouldEmitAutoRunReminder(
-                    foregroundPackage = pkg,
-                    autoRunPackages = autoRunSet,
-                    isHaramBlurEnabled = isHaramBlurRunning,
-                    nowMs = now,
-                    selfPackageName = packageName,
-                    detectedHomePackages = detectedHomePackages
-                )
-            ) {
-                HaramBlurRuntimeBus.postAutoRunReminder(pkg)
-            }
-        }
-
-        // Check Master Toggle 1 (isExplicitBlockerEnabled): if OFF, pause Module 1 scanning & hide Curtain Shield
+        // Check Master Toggle (isExplicitBlockerEnabled): if OFF, pause scanning & hide shield
         val isExplicitBlockerEnabled = prefs.getBoolean(PREFS_KEY_EXPLICIT_BLOCKER_ENABLED, true)
         if (!isExplicitBlockerEnabled) {
             stopAllVisualScanTimers()
@@ -387,9 +378,8 @@ class AmnGazeAccessibilityService : AccessibilityService() {
         //    (VISUAL_NSFW_IMAGE_OR_VIDEO).
         val isKeywordSnoozed = strikeLockoutManager.isKeywordTextSnoozed(pkg, now)
 
-        // 4. Only enforce 15-minute 3-strike cooldown lockouts when the user explicitly selected
-        //    Bulldog HARD_EJECT mode. In CURTAIN_SHIELD mode, never lock out or force-eject the app.
-        if (enforcementMode == EnforcementMode.HARD_EJECT && strikeLockoutManager.isPackageLocked(pkg, now)) {
+        // 4. Always enforce 15-minute 3-strike cooldown lockouts in the unified flow.
+        if (strikeLockoutManager.isPackageLocked(pkg, now)) {
             val remainingMs = strikeLockoutManager.getRemainingLockoutMs(pkg, now)
             showLockoutCurtainAndRedirectHome(pkg, remainingMs, prefs)
             return
@@ -586,7 +576,7 @@ class AmnGazeAccessibilityService : AccessibilityService() {
         scrollDebounceController.onScanDispatched(now)
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val sensitivity = prefs.getFloat(PREFS_KEY_BLUR_SENSITIVITY, 0.5f)
-        val blockIncognitoEnabled = prefs.getBoolean(PREFS_KEY_BLOCK_INCOGNITO, false)
+        val blockIncognitoEnabled = prefs.getBoolean(PREFS_KEY_BLOCK_INCOGNITO, true)
         val includeSexyScore = prefs.getBoolean(PREFS_KEY_INCLUDE_SEXY_SCORE, true)
 
         try {
@@ -634,7 +624,7 @@ class AmnGazeAccessibilityService : AccessibilityService() {
                                     enforceViolation(
                                         packageName = targetPackage,
                                         categoryName = "INCOGNITO_OR_SECURE_WINDOW",
-                                        reasonDescription = "Browser Incognito / Private tab blocked by AmnGaze protection policy.",
+                                        reasonDescription = "Browser Incognito / Private tab blocked by AmniGaze protection policy.",
                                         confidence = 1.0f,
                                         triggerSource = ViolationTriggerSource.ADULT_DOMAIN_URL
                                     )
@@ -694,23 +684,7 @@ class AmnGazeAccessibilityService : AccessibilityService() {
         val allowKeywordSnooze = !parentalPinEnabled &&
             StrikeLockoutManager.canSnoozeViolationFor30s(triggerSource)
 
-        if (enforcementMode == EnforcementMode.CURTAIN_SHIELD) {
-            overlayManager.showCurtainShield(
-                targetPackage = packageName,
-                censorStyle = censorStyle,
-                showBadge = showBadge,
-                showBorder = showBorder,
-                title = "Explicit or Triggering Content Blocked",
-                reason = reasonDescription,
-                strikeStatus = "App: $packageName | Category: $categoryName",
-                allowFalsePositiveUnblur = allowKeywordSnooze,
-                primaryActionLabel = "Leave Page Safely",
-                secondaryActionLabel = "Skip Keyword Alert for 30s"
-            )
-            return
-        }
-
-        // Bulldog HARD_EJECT mode: Record strike and escalate to 15-minute lockout on 3rd strike
+        // Unified enforcement: ALWAYS record strikes and escalate to 15-minute lockout on 3rd strike
         val strikeDecision = strikeLockoutManager.recordViolation(packageName, now, triggerSource)
         if (strikeDecision.isLockedOut) {
             showLockoutCurtainAndRedirectHome(packageName, strikeDecision.remainingLockMs, prefs)
@@ -732,10 +706,12 @@ class AmnGazeAccessibilityService : AccessibilityService() {
             secondaryActionLabel = "Skip Keyword Alert for 30s"
         )
 
-        performGlobalAction(GLOBAL_ACTION_BACK)
-        mainHandler.postDelayed({
-            overlayManager.hide()
-        }, 350L)
+        if (enforcementMode == EnforcementMode.HARD_EJECT) {
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            mainHandler.postDelayed({
+                overlayManager.hide()
+            }, 350L)
+        }
     }
 
     private fun showLockoutCurtainAndRedirectHome(
@@ -774,10 +750,12 @@ class AmnGazeAccessibilityService : AccessibilityService() {
             secondaryActionLabel = "Skip Keyword Alert for 30s"
         )
 
-        performGlobalAction(GLOBAL_ACTION_HOME)
-        // Automatically dismiss the shield once redirected to the Home Launcher so the launcher is NEVER blocked
+        // Keep the lockout warning screen visible until the user taps "Return to Safe Home"
+        // and update the remaining cooldown countdown live every second.
         mainHandler.removeCallbacks(autoDismissLockoutBannerRunnable)
-        mainHandler.postDelayed(autoDismissLockoutBannerRunnable, 450L)
+        mainHandler.removeCallbacks(lockoutCountdownRunnable)
+        lockoutCountdownPackage = packageName
+        mainHandler.postDelayed(lockoutCountdownRunnable, 1000L)
     }
 
     private fun handleLeaveSafelyAction() {
@@ -787,10 +765,11 @@ class AmnGazeAccessibilityService : AccessibilityService() {
         val enforcementMode = EnforcementMode.entries.getOrElse(
             prefs.getInt(PREFS_KEY_ENFORCEMENT_MODE, EnforcementMode.CURTAIN_SHIELD.ordinal)
         ) { EnforcementMode.CURTAIN_SHIELD }
-        val isLocked = enforcementMode == EnforcementMode.HARD_EJECT &&
-            pkg.isNotEmpty() &&
+        val isLocked = pkg.isNotEmpty() &&
             strikeLockoutManager.isPackageLocked(pkg, now)
 
+        mainHandler.removeCallbacks(lockoutCountdownRunnable)
+        lockoutCountdownPackage = ""
         stopAllVisualScanTimers()
         overlayManager.hide()
         if (isLocked) {
@@ -816,6 +795,7 @@ class AmnGazeAccessibilityService : AccessibilityService() {
     }
 
     private fun isIgnoredSystemOrSelfPackage(pkg: String): Boolean {
+        if (pkg == packageName && isInAppBrowserVisible) return false
         return FastPathUrlAndKeywordScanner.isProtectedLauncherOrSystemPackage(
             pkg = pkg,
             selfPackageName = packageName,
@@ -824,6 +804,7 @@ class AmnGazeAccessibilityService : AccessibilityService() {
     }
 
     private fun isEligibleForVisualScan(pkg: String): Boolean {
+        if (pkg == packageName && isInAppBrowserVisible) return true
         if (isIgnoredSystemOrSelfPackage(pkg)) return false
         return pkg in FastPathUrlAndKeywordScanner.HIGH_RISK_MEDIA_PACKAGES
     }

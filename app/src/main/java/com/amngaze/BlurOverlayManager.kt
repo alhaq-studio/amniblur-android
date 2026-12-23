@@ -482,6 +482,12 @@ class BlurOverlayManager(
     /**
      * Immediately hides the shield (`View.GONE`) and clears [shieldedPackage].
      */
+    fun updateStrikeStatus(strikeStatus: String) {
+        if (isShieldVisible) {
+            strikeStatusTextView?.text = strikeStatus
+        }
+    }
+
     fun hide() {
         backdropCanvas?.stopAnimations()
         rootContainer?.visibility = View.GONE

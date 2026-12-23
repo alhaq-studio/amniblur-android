@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "AmnGaze Content blocker"
+rootProject.name = "AmniGaze Content blocker"
 
 include(":app")

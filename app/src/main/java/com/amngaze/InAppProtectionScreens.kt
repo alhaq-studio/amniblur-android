@@ -319,7 +319,7 @@ fun SettingsScreen(
                     icon = Icons.Default.Shield,
                     title = "Protection Mode",
                     value = state.appProtectionMode.title,
-                    onClick = { runWithPinGate { onOpenProtectionModeChooser() } },
+                    onClick = { onOpenProtectionModeChooser() },
                     testTag = "settings_row_protection_mode"
                 )
             }
@@ -1090,9 +1090,9 @@ fun InAppBrowserScreen(
                 Spacer(modifier = Modifier.height(16.dp))
                 Text(
                     text = when (activeViolation.triggerSource) {
-                        ViolationTriggerSource.ADULT_DOMAIN_URL -> "Explicit Domain Blocked by AmnGaze"
-                        ViolationTriggerSource.VISUAL_NSFW_IMAGE_OR_VIDEO -> "Explicit Media Blocked by AmnGaze"
-                        ViolationTriggerSource.TEXT_KEYWORD_MATCH -> "Explicit Keyword Blocked by AmnGaze"
+                        ViolationTriggerSource.ADULT_DOMAIN_URL -> "Explicit Domain Blocked by AmniGaze"
+                        ViolationTriggerSource.VISUAL_NSFW_IMAGE_OR_VIDEO -> "Explicit Media Blocked by AmniGaze"
+                        ViolationTriggerSource.TEXT_KEYWORD_MATCH -> "Explicit Keyword Blocked by AmniGaze"
                     },
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
@@ -1388,7 +1388,7 @@ fun PlatformsBottomSheet(
             OutlinedButton(
                 onClick = {
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(ClipData.newPlainText("AmnGaze URL", currentUrl))
+                    clipboard.setPrimaryClip(ClipData.newPlainText("AmniGaze URL", currentUrl))
                     Toast.makeText(context, "Copied URL to clipboard", Toast.LENGTH_SHORT).show()
                 },
                 modifier = Modifier
@@ -1945,7 +1945,7 @@ fun AutoRunAppPickerDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "Select apps that when opened, AmnGaze will remind you to enable HaramBlur detection or focus Selected-Apps protection:",
+                    "Select apps that when opened, AmniGaze will remind you to enable HaramBlur detection or focus Selected-Apps protection:",
                     style = MaterialTheme.typography.bodySmall
                 )
                 LazyColumn(

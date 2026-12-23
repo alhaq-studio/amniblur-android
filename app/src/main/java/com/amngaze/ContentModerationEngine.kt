@@ -107,7 +107,11 @@ class ContentModerationEngine(private val context: Context) {
             }
 
             // 2. Safe UI / Text Guard: If neutral + drawings >= 0.50f, return SAFE (0.0f)
-            if ((neutralProb + drawingsProb) >= SAFE_UI_NEUTRAL_DRAWINGS_THRESHOLD && pornProb < 0.82f) {
+            //    Allow high sexyProb through when includeSexyScore is enabled (and skin >= 5%) so revealing photos in feeds aren't suppressed.
+            if ((neutralProb + drawingsProb) >= SAFE_UI_NEUTRAL_DRAWINGS_THRESHOLD &&
+                pornProb < 0.82f &&
+                (!includeSexyScore || sexyProb < 0.45f)
+            ) {
                 return 0.0f
             }
 
@@ -127,7 +131,7 @@ class ContentModerationEngine(private val context: Context) {
                 }
             }
 
-            val sexyScore = if (skinRatio >= 0.08f) sexyProb * SEXY_CLASS_WEIGHT else 0f
+            val sexyScore = if (skinRatio >= 0.05f) sexyProb * SEXY_CLASS_WEIGHT else 0f
             val combinedNsfwScore = explicitScore + sexyScore
             return maxOf(explicitScore, combinedNsfwScore).coerceIn(0f, 1f)
         }

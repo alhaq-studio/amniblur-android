@@ -12,7 +12,7 @@ enum class AppTheme {
 enum class AppProtectionMode(val title: String, val subtitle: String) {
     IN_APP_PROTECTION(
         title = "In-app protection",
-        subtitle = "Protect content only inside AmnGaze's built-in browser and connected web views."
+        subtitle = "Protect content only inside AmniGaze's built-in browser and connected web views."
     ),
     SYSTEM_WIDE_PROTECTION(
         title = "System-wide protection",
