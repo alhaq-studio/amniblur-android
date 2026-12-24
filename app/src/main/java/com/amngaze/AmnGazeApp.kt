@@ -988,9 +988,11 @@ fun MainDashboardScreen(
                                     text = {
                                         Text(
                                             text = when (theme) {
-                                                AppTheme.SUNSET_GLOW -> "Sunset Glow"
-                                                AppTheme.EMERALD_CALM -> "Emerald Calm"
-                                                AppTheme.COSMIC_NIGHT -> "Cosmic Night"
+                                                AppTheme.SYSTEM_DEFAULT -> "System Default (Amni Emerald)"
+                                                AppTheme.EMERALD_CALM -> "Emerald Calm (Light)"
+                                                AppTheme.EMERALD_DARK -> "Emerald Dark"
+                                                AppTheme.SUNSET_GLOW -> "Sunset Glow (Optional)"
+                                                AppTheme.COSMIC_NIGHT -> "Cosmic Night (Optional)"
                                             }
                                         )
                                     },

@@ -1,8 +1,10 @@
 package com.amngaze
 
 enum class AppTheme {
-    SUNSET_GLOW,
+    SYSTEM_DEFAULT,
     EMERALD_CALM,
+    EMERALD_DARK,
+    SUNSET_GLOW,
     COSMIC_NIGHT
 }
 
@@ -267,7 +269,7 @@ data class AmnGazeState(
     val permissionOverlayDone: Boolean = false,
 
     // Active theme
-    val currentTheme: AppTheme = AppTheme.SUNSET_GLOW,
+    val currentTheme: AppTheme = AppTheme.SYSTEM_DEFAULT,
 
     // Master Toggle 1: Explicit & Adult Content Blocker (3-Layer Accessibility Shield)
     val isExplicitBlockerEnabled: Boolean = true,
@@ -275,11 +277,11 @@ data class AmnGazeState(
     val enforcementMode: EnforcementMode = EnforcementMode.CURTAIN_SHIELD,
     val amnGazeBlurMode: BlurTargetMode = BlurTargetMode.FULL_SCREEN,
     val amnGazeCensorStyle: BlurCensorStyle = BlurCensorStyle.FROSTED,
-    /** User sensitivity slider (0.20..0.95). Maps to threshold 0.65..0.28 (50% -> 0.50). */
+    /** User sensitivity slider (0.20..0.95). Maps to threshold 0.78..0.38 (50% -> 0.60). */
     val amnGazeBlurSensitivity: Float = 0.5f,
     val amnGazeShowBadge: Boolean = true,
     val amnGazeShowBorder: Boolean = true,
-    val amnGazeModelType: ModerationModelType = ModerationModelType.DEFAULT_NSFW,
+    val amnGazeModelType: ModerationModelType = ModerationModelType.QUANTIZED_NSFW,
     val amnGazeHardBlockEnabled: Boolean = false,
     val amnGazeHardBlockThreshold: Float = 0.85f,
     val blockIncognitoEnabled: Boolean = true,

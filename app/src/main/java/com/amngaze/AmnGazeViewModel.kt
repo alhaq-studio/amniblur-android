@@ -29,8 +29,8 @@ class AmnGazeViewModel(application: Application) : AndroidViewModel(application)
                 prefs.getInt(PREFS_KEY_APP_PROTECTION_MODE, AppProtectionMode.SYSTEM_WIDE_PROTECTION.ordinal)
             ) { AppProtectionMode.SYSTEM_WIDE_PROTECTION },
             currentTheme = AppTheme.entries.getOrElse(
-                prefs.getInt(PREFS_KEY_APP_THEME, AppTheme.SUNSET_GLOW.ordinal)
-            ) { AppTheme.SUNSET_GLOW },
+                prefs.getInt(PREFS_KEY_APP_THEME, AppTheme.SYSTEM_DEFAULT.ordinal)
+            ) { AppTheme.SYSTEM_DEFAULT },
 
             // Module 1: Explicit & Adult Content Blocker
             isExplicitBlockerEnabled = explicitEnabled,

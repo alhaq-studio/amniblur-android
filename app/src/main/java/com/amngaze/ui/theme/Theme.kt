@@ -1,77 +1,168 @@
 package com.amngaze.ui.theme
 
-import androidx.compose.material3.ColorScheme
+import android.app.Activity
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.Color
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import com.amngaze.AppTheme
 
-// Light dynamic fallback scheme
-private val DefaultColorScheme = lightColorScheme(
-    primary = Purple40,
-    secondary = PurpleGrey40,
-    tertiary = Pink40
-)
-
-// Sunset Glow Custom Scheme
-private val SunsetColorScheme = lightColorScheme(
-    primary = SunsetPrimary,
-    onPrimary = Color.White,
-    primaryContainer = SunsetPrimaryContainer,
-    onPrimaryContainer = Color(0xFF3C1E11),
-    background = SunsetBg,
-    onBackground = SunsetOnSurface,
-    surface = SunsetSurface,
-    onSurface = SunsetOnSurface,
-    surfaceVariant = SunsetSurfaceVariant,
-    onSurfaceVariant = SunsetTextMuted,
-    outline = SunsetOutline,
-    outlineVariant = SunsetOutline
-)
-
-// Emerald Calm Custom Scheme
+// Canonical Amni Emerald Light Scheme
 private val EmeraldColorScheme = lightColorScheme(
     primary = EmeraldPrimary,
-    onPrimary = Color.White,
+    onPrimary = EmeraldOnPrimary,
     primaryContainer = EmeraldPrimaryContainer,
-    onPrimaryContainer = Color(0xFF142921),
+    onPrimaryContainer = EmeraldOnPrimaryContainer,
+    secondary = EmeraldSecondary,
+    onSecondary = EmeraldOnSecondary,
+    secondaryContainer = EmeraldSecondaryContainer,
+    onSecondaryContainer = EmeraldOnSecondaryContainer,
+    tertiary = EmeraldTertiary,
+    onTertiary = EmeraldOnTertiary,
+    tertiaryContainer = EmeraldTertiaryContainer,
+    onTertiaryContainer = EmeraldOnTertiaryContainer,
     background = EmeraldBg,
     onBackground = EmeraldOnSurface,
     surface = EmeraldSurface,
     onSurface = EmeraldOnSurface,
     surfaceVariant = EmeraldSurfaceVariant,
     onSurfaceVariant = EmeraldTextMuted,
+    surfaceContainerLowest = EmeraldSurfaceContainerLowest,
+    surfaceContainerLow = EmeraldSurfaceContainerLow,
+    surfaceContainer = EmeraldSurfaceContainer,
+    surfaceContainerHigh = EmeraldSurfaceContainerHigh,
+    surfaceContainerHighest = EmeraldSurfaceContainerHighest,
     outline = EmeraldOutline,
-    outlineVariant = EmeraldOutline
+    outlineVariant = EmeraldOutlineVariant
 )
 
-// Cosmic Night Custom Scheme
+// Canonical Amni Emerald Dark Scheme
+private val EmeraldDarkColorScheme = darkColorScheme(
+    primary = EmeraldDarkPrimary,
+    onPrimary = EmeraldDarkOnPrimary,
+    primaryContainer = EmeraldDarkPrimaryContainer,
+    onPrimaryContainer = EmeraldDarkOnPrimaryContainer,
+    secondary = EmeraldDarkSecondary,
+    onSecondary = EmeraldDarkOnSecondary,
+    secondaryContainer = EmeraldDarkSecondaryContainer,
+    onSecondaryContainer = EmeraldDarkOnSecondaryContainer,
+    tertiary = EmeraldDarkTertiary,
+    onTertiary = EmeraldDarkOnTertiary,
+    tertiaryContainer = EmeraldDarkTertiaryContainer,
+    onTertiaryContainer = EmeraldDarkOnTertiaryContainer,
+    error = EmeraldDarkError,
+    onError = EmeraldDarkOnError,
+    errorContainer = EmeraldDarkErrorContainer,
+    onErrorContainer = EmeraldDarkOnErrorContainer,
+    background = EmeraldDarkBg,
+    onBackground = EmeraldDarkOnSurface,
+    surface = EmeraldDarkSurface,
+    onSurface = EmeraldDarkOnSurface,
+    surfaceVariant = EmeraldDarkSurfaceVariant,
+    onSurfaceVariant = EmeraldDarkTextMuted,
+    surfaceContainerLowest = EmeraldDarkSurfaceContainerLowest,
+    surfaceContainerLow = EmeraldDarkSurfaceContainerLow,
+    surfaceContainer = EmeraldDarkSurfaceContainer,
+    surfaceContainerHigh = EmeraldDarkSurfaceContainerHigh,
+    surfaceContainerHighest = EmeraldDarkSurfaceContainerHighest,
+    outline = EmeraldDarkOutline,
+    outlineVariant = EmeraldDarkOutlineVariant
+)
+
+// Optional Sunset Glow Custom Scheme
+private val SunsetColorScheme = lightColorScheme(
+    primary = SunsetPrimary,
+    onPrimary = SunsetOnPrimary,
+    primaryContainer = SunsetPrimaryContainer,
+    onPrimaryContainer = SunsetOnPrimaryContainer,
+    secondary = SunsetSecondary,
+    onSecondary = SunsetOnSecondary,
+    secondaryContainer = SunsetSecondaryContainer,
+    onSecondaryContainer = SunsetOnSecondaryContainer,
+    tertiary = SunsetTertiary,
+    onTertiary = SunsetOnTertiary,
+    tertiaryContainer = SunsetTertiaryContainer,
+    onTertiaryContainer = SunsetOnTertiaryContainer,
+    background = SunsetBg,
+    onBackground = SunsetOnSurface,
+    surface = SunsetSurface,
+    onSurface = SunsetOnSurface,
+    surfaceVariant = SunsetSurfaceVariant,
+    onSurfaceVariant = SunsetTextMuted,
+    surfaceContainerLowest = SunsetSurfaceContainerLowest,
+    surfaceContainerLow = SunsetSurfaceContainerLow,
+    surfaceContainer = SunsetSurfaceContainer,
+    surfaceContainerHigh = SunsetSurfaceContainerHigh,
+    surfaceContainerHighest = SunsetSurfaceContainerHighest,
+    outline = SunsetOutline,
+    outlineVariant = SunsetOutlineVariant
+)
+
+// Optional Cosmic Night Custom Scheme
 private val CosmicColorScheme = darkColorScheme(
     primary = CosmicPrimary,
-    onPrimary = Color(0xFF2B1450),
+    onPrimary = CosmicOnPrimary,
     primaryContainer = CosmicPrimaryContainer,
-    onPrimaryContainer = CosmicOnSurface,
+    onPrimaryContainer = CosmicOnPrimaryContainer,
+    secondary = CosmicSecondary,
+    onSecondary = CosmicOnSecondary,
+    secondaryContainer = CosmicSecondaryContainer,
+    onSecondaryContainer = CosmicOnSecondaryContainer,
+    tertiary = CosmicTertiary,
+    onTertiary = CosmicOnTertiary,
+    tertiaryContainer = CosmicTertiaryContainer,
+    onTertiaryContainer = CosmicOnTertiaryContainer,
+    error = CosmicError,
+    onError = CosmicOnError,
+    errorContainer = CosmicErrorContainer,
+    onErrorContainer = CosmicOnErrorContainer,
     background = CosmicBg,
     onBackground = CosmicOnSurface,
     surface = CosmicSurface,
     onSurface = CosmicOnSurface,
     surfaceVariant = CosmicSurfaceVariant,
     onSurfaceVariant = CosmicTextMuted,
+    surfaceContainerLowest = CosmicSurfaceContainerLowest,
+    surfaceContainerLow = CosmicSurfaceContainerLow,
+    surfaceContainer = CosmicSurfaceContainer,
+    surfaceContainerHigh = CosmicSurfaceContainerHigh,
+    surfaceContainerHighest = CosmicSurfaceContainerHighest,
     outline = CosmicOutline,
-    outlineVariant = CosmicOutline
+    outlineVariant = CosmicOutlineVariant
 )
 
 @Composable
 fun AmnGazeTheme(
-    appTheme: AppTheme = AppTheme.SUNSET_GLOW,
+    appTheme: AppTheme = AppTheme.SYSTEM_DEFAULT,
     content: @Composable () -> Unit
 ) {
-    val colorScheme = when (appTheme) {
-        AppTheme.SUNSET_GLOW -> SunsetColorScheme
+    val isSystemDark = isSystemInDarkTheme()
+    val effectiveTheme = when (appTheme) {
+        AppTheme.SYSTEM_DEFAULT -> if (isSystemDark) AppTheme.EMERALD_DARK else AppTheme.EMERALD_CALM
+        else -> appTheme
+    }
+
+    val colorScheme = when (effectiveTheme) {
         AppTheme.EMERALD_CALM -> EmeraldColorScheme
+        AppTheme.EMERALD_DARK -> EmeraldDarkColorScheme
+        AppTheme.SUNSET_GLOW -> SunsetColorScheme
         AppTheme.COSMIC_NIGHT -> CosmicColorScheme
+        AppTheme.SYSTEM_DEFAULT -> if (isSystemDark) EmeraldDarkColorScheme else EmeraldColorScheme
+    }
+
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val insetsController = WindowCompat.getInsetsController(window, view)
+            val isDarkTheme = effectiveTheme == AppTheme.EMERALD_DARK || effectiveTheme == AppTheme.COSMIC_NIGHT
+            insetsController.isAppearanceLightStatusBars = !isDarkTheme
+            insetsController.isAppearanceLightNavigationBars = !isDarkTheme
+        }
     }
 
     MaterialTheme(

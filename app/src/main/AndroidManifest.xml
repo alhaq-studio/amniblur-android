@@ -34,13 +34,13 @@
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.MyApplication">
+        android:theme="@style/Theme.AmniGaze">
 
         <uses-native-library
             android:name="libOpenCL.so"
             android:required="false" />
 
-        <!-- AmniHaze AI Accessibility Screenshot Blocker Service -->
+        <!-- AmniGaze AI Accessibility Screenshot Blocker Service -->
         <service
             android:name=".AmnGazeAccessibilityService"
             android:enabled="true"
@@ -59,7 +59,7 @@
             android:name=".MainActivity"
             android:exported="true"
             android:label="@string/app_name"
-            android:theme="@style/Theme.MyApplication">
+            android:theme="@style/Theme.AmniGaze">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

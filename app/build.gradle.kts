@@ -24,6 +24,18 @@ android {
     }
   }
 
+  packaging {
+    jniLibs {
+      // Align native LiteRT libraries to 16 KB for Android 15+ devices
+      useLegacyPackaging = false
+    }
+  }
+
+  dependenciesInfo {
+    includeInApk = false
+    includeInBundle = false
+  }
+
   signingConfigs {
     create("release") {
       val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"

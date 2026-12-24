@@ -1,8 +1,8 @@
-# AmniGaze Content Blocker (`AmnGaze-Android`)
+# AmniGaze Content Blocker (`AmniGaze-Android`)
 
 **Zero-knowledge, 100% on-device Android content blocker and in-app moderated browser powered by LiteRT (TensorFlow Lite) and Accessibility screenshot inspection.**
 
-> **Current Repository State:** Branch `main` at `HEAD 57a8b0e` with an **uncommitted working-tree pivot** to single-model `AccessibilityService.takeScreenshot()` (API 30+) + in-app `WebView` moderation (`versionName = "3.0"`, `versionCode = 3`). `MediaProjection` regional blur (`HaramBlurProjectionService.kt`, `RegionalBlurOverlayView.kt`, `HaramBlurDashboardSection.kt`) and the two extra TFLite models (`amn_gaze.tflite`, `model_lite_gender_q.tflite`) have been deleted from the working tree. See [docs/ROADMAP.md](docs/ROADMAP.md) for remaining cleanup and integration items.
+> **Current Repository State:** Branch `main` at **`980b052`** (pushed to `origin/main`; single-model `AccessibilityService.takeScreenshot()` API 30+ + in-app `WebView` pivot committed, `versionName = "3.0"`, `versionCode = 3`, 35/35 unit tests passing before commit). Follow-up uncommitted edits exist in `ErrorReportManager.kt` (5 `LogCategory` streams defined; async/PII/UI still pending) and `AmnGazeAccessibilityService.kt` (2 of 5 streams called). See [docs/ROADMAP.md](docs/ROADMAP.md) for the merged Phase 0 -> Phase 4 plan.
 
 ---
 
@@ -23,9 +23,9 @@ Across the visual moderation suite, historical renames have left different names
 
 | Surface | Actual Value | Notes |
 | :--- | :--- | :--- |
-| Repository Directory | `AmnGaze-Android` | Local workspace path `/home/habib/PROJECTS/Amni/AmnGaze-Android` |
+| Repository Directory | `AmniGaze-Android` | Local workspace path `/home/habib/PROJECTS/Amni/AmniGaze-Android` (renamed from `AmnGaze-Android`) |
 | Product Display Name | `AmniGaze Content blocker` | Defined in `settings.gradle.kts` and `res/values/strings.xml` |
-| Android `namespace` / `applicationId` | `com.amngaze` | Defined in `app/build.gradle.kts` |
+| Android `namespace` / `applicationId` | `com.amngaze` (target: **`com.alhaq.amni`**) | Must rename before first Play Store upload |
 | Git Remote | `alhaq-studio/amniblur-android` | Legacy remote name |
 | Sibling Browser Extension | `AmniHaze-Extention` | Manifest name `AmniBlur - AI Visual Blur & Mask` (`v0.2.1`); source scripts `amngaze-content.js` / `amngaze-background.js` |
 
@@ -45,7 +45,7 @@ Across the visual moderation suite, historical renames have left different names
 3. **Unified 3-Strike Lockout & Cooldown**:
    - Both `CURTAIN_SHIELD` and `HARD_EJECT` call `strikeLockoutManager.recordViolation()` inside `AmnGazeAccessibilityService.enforceViolation()` and escalate to a 15-minute cooldown after 3 strikes in the 5-minute window, with a live 1-second countdown (`lockoutCountdownRunnable`).
    - Only `HARD_EJECT` additionally invokes `performGlobalAction(GLOBAL_ACTION_BACK)` and hides the overlay after 350 ms.
-   - Note: legacy comments/KDoc in `AmnGazeAccessibilityService.kt` (lines 373-374 and 639-646) still describe the older behavior and are tracked for cleanup in [docs/ROADMAP.md](docs/ROADMAP.md).
+   - Note: `AmnGazeAccessibilityService.kt:381` was updated for unified lockout enforcement, while legacy comments/KDoc (L34 `"Bulldog-Style"` and L648-659) are tracked for cleanup in [docs/ROADMAP.md](docs/ROADMAP.md).
 4. **Parental Control PIN Gating**:
    - Turning off `urlFastPath`, `includeSexyScore`, and `blockIncognito` is gated via `runWithPinGate` in `AmnGazeApp.kt`.
    - The **Protection Mode** switcher row in `InAppProtectionScreens.kt:322` is intentionally unlocked so users can switch between `SYSTEM_WIDE_PROTECTION` and `IN_APP_PROTECTION`.

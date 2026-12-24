@@ -1,6 +1,6 @@
-# AmniGaze Content Blocker (`AmnGaze-Android`) Architecture
+# AmniGaze Content Blocker (`AmniGaze-Android`) Architecture
 
-> **Status:** Reflects the `main` (`57a8b0e`) working-tree architecture (`versionName = "3.0"`, `versionCode = 3`), after pivoting from dual-mode `MediaProjection` + `AccessibilityService` to single-model `AccessibilityService.takeScreenshot()` (API 30+) + in-app `WebView` moderation. Earlier `MediaProjection` details are archived in [walkthrough.md](walkthrough.md).
+> **Status:** Reflects `main` (**`980b052`**, `versionName = "3.0"`, `versionCode = 3`) after committing the pivot from dual-mode `MediaProjection` + `AccessibilityService` to single-model `AccessibilityService.takeScreenshot()` (API 30+) + in-app `WebView` moderation, plus uncommitted logging edits in `ErrorReportManager.kt` and `AmnGazeAccessibilityService.kt`. Earlier `MediaProjection` details are archived in [walkthrough.md](walkthrough.md).
 
 ---
 
@@ -63,9 +63,9 @@ flowchart TD
 
 ---
 
-## 3. Removed Components (Working-Tree Pivot)
+## 3. Removed Components (Committed in `980b052`)
 
-The following components were removed from `app/src/main/` as part of the single-model `AccessibilityService.takeScreenshot()` pivot (uncommitted deletions relative to `HEAD 57a8b0e`):
+The following components were removed from `app/src/main/` in commit `980b052`:
 - `HaramBlurProjectionService.kt` (MediaProjection foreground capture service)
 - `RegionalBlurOverlayView.kt` (floating regional mosaic/blur overlay)
 - `HaramBlurDashboardSection.kt` (dual-mode dashboard controls)
@@ -88,12 +88,12 @@ Multiple skin-ratio thresholds currently coexist in `ContentModerationEngine.kt`
 
 | Location | Threshold / Logic | Notes |
 | :--- | :--- | :--- |
-| `classifySingleCropInternal()` (L1106) | `skinRatio < 0.045f` | Immediate pre-inference short-circuit to `SAFE (0f)`. |
-| `computeFiveClassNsfwScore()` (L105) | `skinRatio < 0.03f && pornProb < 0.82f && (!includeSexyScore || sexyProb < 0.55f)` | Relaxed gate so revealing feed photos are not suppressed. (KDoc at L77 still says `0.05f`.) |
+| `classifySingleCropInternal()` (L1106) | `skinRatio < 0.045f` | Pre-inference short-circuit to `SAFE (0f)` (defeats `pornProb >= 0.82f` override below; tracked in Phase 0). |
+| `computeFiveClassNsfwScore()` (L105, L111-116) | `skinRatio < 0.05f && pornProb < 0.82f`; safe-UI guard bypassed if `includeSexyScore && sexyProb >= 0.45f` | Restored to `0.05f` / `0.45f`. KDoc at L43-47 & L77-80 is stale. |
 | `computeFiveClassNsfwScore()` (L119) | `hentaiProb >= 0.65f && neutralProb < 0.20f && skinRatio >= 0.08f` | Suppresses false hentai spikes on 2D UI/icons. |
 | `computeFiveClassNsfwScore()` (L127) | `skinRatio >= 0.08f` (when `!includeSexyScore`, unless `pornProb >= 0.82f`) | Stricter modesty gate when `includeSexyScore` is off. |
-| `computeFiveClassNsfwScore()` (L134) | `skinRatio >= 0.03f || sexyProb >= 0.55f` | Gates `sexyScore` contribution. |
-| `computeFiveClassBreakdown()` (L168, L174, L179) | `0.05f` early return; `0.08f` hentai & `revealingSkin` gates | Separate breakdown helper used for reporting. |
+| `computeFiveClassNsfwScore()` (L134) | `skinRatio >= 0.05f` | Gates `sexyScore` contribution. |
+| `computeFiveClassBreakdown()` (L168, L174, L179) | `0.05f` early return (no `sexyProb` carve-out); `0.08f` hentai & `revealingSkin` gates | Inconsistent with `computeFiveClassNsfwScore()`; tracked in Phase 0. |
 
 ---
 
@@ -106,7 +106,7 @@ Both `EnforcementMode` values (`CURTAIN_SHIELD` and `HARD_EJECT`) share the same
 - **Overlay (L689-700):** Both modes display `overlayManager.showCurtainShield(...)` with strike count and live 1-second countdown (`lockoutCountdownRunnable`). A 30-second snooze (`allowFalsePositiveUnblur`) is allowed only when `!parentalPinEnabled && StrikeLockoutManager.canSnoozeViolationFor30s(triggerSource)` (`TEXT_KEYWORD_MATCH` only).
 - **Mode Difference (L702-707):** Only `HARD_EJECT` additionally executes `performGlobalAction(GLOBAL_ACTION_BACK)` and hides the overlay after `350L` ms.
 
-> **Stale Code Comments:** `AmnGazeAccessibilityService.kt` lines 373-374 and KDoc lines 639-646 still claim `CURTAIN_SHIELD` never triggers the 3-strike 15-minute lockout. These comments are outdated and scheduled for cleanup in [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Stale Code Comments:** `AmnGazeAccessibilityService.kt:381` is updated for unified lockouts, while L34 (`"Bulldog-Style"`), L44, and KDoc L648-659 remain stale and are scheduled for cleanup in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ---
 
@@ -128,7 +128,9 @@ Both `EnforcementMode` values (`CURTAIN_SHIELD` and `HARD_EJECT`) share the same
 4. **No product flavors yet:** Neither `playstore` nor `fdroid` flavors exist yet in `app/build.gradle.kts`.
 5. **Release & Android 15+ hardening missing:** `isMinifyEnabled = false` and `packaging { jniLibs { useLegacyPackaging = false } }` is not yet configured.
 6. **Staged security port:** Five Anti-Uninstall / Anti-Bypass files in `docs/security_port/` are uncompiled `com.alhaq.amnishield.*` references and are **not** active protection.
-7. **Legacy comments/names:** `AndroidManifest.xml:43` still has comment `AmniHaze`; legacy `HaramBlur*` symbol names remain in Kotlin files; `themes.xml` still references `Theme.MyApplication`; unit tests live under `app/src/test/java/com/example/` (declaring `package com.amngaze`).
+7. **Legacy comments/names & uncommitted logging:** `AndroidManifest.xml:43` still has comment `AmniHaze`; legacy `HaramBlur*` symbol names remain in Kotlin files; `themes.xml` still references `Theme.MyApplication`; unit tests live under `app/src/test/java/com/example/`. `ErrorReportManager.kt` defines 5 `LogCategory` streams (`CRASH`, `AI_SCAN`, `ACCESSIBILITY`, `SYSTEM_PROTECTION`, `BLURRING`), but only `AI_SCAN` and `SYSTEM_PROTECTION` are called, writes are synchronous, PII sanitization is missing, and there is no Logs Viewer screen yet.
+8. **Deleted `GENDER_FILTER` fallback in WebView:** `classifyCropForHaramBlur()` (`ContentModerationEngine.kt:1628-1687`) falls back to `skinRatio >= 0.24f` / `>= 0.30f` when `GENDER_FILTER` is `null`, inflating false positives on close-up portraits/hands.
+9. **Dead duplicate `Detection Sensitivity` row & in-memory WebView lockout:** `InAppProtectionScreens.kt:338-348` renders `haramBlurSensitivity` in System-Wide Settings (a no-op since `AmnGazeAccessibilityService.kt:578` reads `PREFS_KEY_BLUR_SENSITIVITY`), and `InAppProtectionScreens.kt:960` uses an in-memory `StrikeLockoutManager()`.
 
 ---
 

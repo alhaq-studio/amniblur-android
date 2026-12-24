@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Canonical Amni Emerald Dark defaults (cold-start parity with Compose) -->
+    <color name="amni_emerald_primary">#8ED5BC</color>
+    <color name="amni_emerald_on_primary">#04382A</color>
+    <color name="amni_emerald_primary_container">#0F4B3B</color>
+    <color name="amni_emerald_background">#0F1412</color>
+    <color name="amni_emerald_surface">#131916</color>
+    <color name="amni_emerald_on_surface">#E0E6E2</color>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+</resources>

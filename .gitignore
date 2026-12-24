@@ -16,3 +16,12 @@
 local.properties
 .env
 debug.keystore
+.idea/AndroidProjectSystem.xml
+.idea/appInsightsSettings.xml
+.idea/compiler.xml
+.idea/deploymentTargetSelector.xml
+.idea/misc.xml
+.idea/runConfigurations.xml
+.idea/vcs.xml
+.idea/gradle.xml
+.idea/dictionaries

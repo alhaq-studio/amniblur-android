@@ -31,18 +31,19 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Bulldog-Style 3-Layer Content Blocker & Full-Screen Curtain Shield powered by [AccessibilityService].
+ * 3-Layer Content Blocker & Full-Screen Curtain Shield powered by [AccessibilityService].
  *
- * - Layer 1 (<5ms): Package cooldown lockout check, 30s false-positive whitelist check,
+ * - Layer 1 (<5ms): Package cooldown lockout check, 30s keyword-only snooze check,
  *   targeted browser URL bar lookup (`findAccessibilityNodeInfosByViewId`), and bounded
  *   75-node iterative BFS text/domain scan with strict `try ... finally` node cleanup.
  * - Layer 2 (API 30+): Hybrid Leading + Trailing Scroll-Settle Debounced `takeScreenshot()`
  *   (`180ms` settle delay + `900ms` lazy-image verification + `750ms` continuous-scroll ceiling
  *   + `1,500ms` active video/media heartbeat) guarded by `AtomicBoolean` and version-aware
  *   AOSP rate limits (`380ms` on API 31+, `1050ms` on API 30).
- * - Layer 3 (<2ms): Pre-allocated `TYPE_ACCESSIBILITY_OVERLAY` whole-screen shield supporting
- *   Curtain Shield Mode ("Leave Page Safely" / "False Positive - Unblur for 30s") and
- *   Unified enforcement flow (Curtain Shield overlay + 3-strike lockout with 15-minute cooldown).
+ * - Layer 3 (<2ms): Pre-allocated `TYPE_ACCESSIBILITY_OVERLAY` whole-screen shield using the
+ *   unified enforcement flow: Curtain Shield overlay ("Leave Page Safely" / "Skip Keyword Alert for 30s")
+ *   plus 3-strike lockout with 15-minute cooldown for external monitored apps (self in-app browser
+ *   is never escalated into a 15-minute self-lockout).
  */
 class AmnGazeAccessibilityService : AccessibilityService() {
 
@@ -368,18 +369,16 @@ class AmnGazeAccessibilityService : AccessibilityService() {
             return
         }
 
-        val enforcementMode = EnforcementMode.entries.getOrElse(
-            prefs.getInt(PREFS_KEY_ENFORCEMENT_MODE, EnforcementMode.CURTAIN_SHIELD.ordinal)
-        ) { EnforcementMode.CURTAIN_SHIELD }
-
         // 3. Evaluate whether ambiguous text keywords are currently snoozed for 30s.
         //    CRITICAL CHILD-SAFETY INVARIANT: A 30-second keyword snooze NEVER pauses or disables
         //    explicit adult domain blocking (ADULT_DOMAIN_URL) or visual AI screenshot scanning
         //    (VISUAL_NSFW_IMAGE_OR_VIDEO).
         val isKeywordSnoozed = strikeLockoutManager.isKeywordTextSnoozed(pkg, now)
 
-        // 4. Always enforce 15-minute 3-strike cooldown lockouts in the unified flow.
-        if (strikeLockoutManager.isPackageLocked(pkg, now)) {
+        // 4. Always enforce 15-minute 3-strike cooldown lockouts in the unified flow
+        //    (never lock out AmniGaze itself while the in-app browser is active).
+        val isSelfInAppBrowser = (pkg == packageName && isInAppBrowserVisible)
+        if (!isSelfInAppBrowser && strikeLockoutManager.isPackageLocked(pkg, now)) {
             val remainingMs = strikeLockoutManager.getRemainingLockoutMs(pkg, now)
             showLockoutCurtainAndRedirectHome(pkg, remainingMs, prefs)
             return
@@ -593,6 +592,11 @@ class AmnGazeAccessibilityService : AccessibilityService() {
                                 modelType = ModerationModelType.QUANTIZED_NSFW,
                                 includeSexyScore = includeSexyScore
                             )
+                            ErrorReportManager.getInstance(applicationContext).logEvent(
+                                ErrorReportManager.LogCategory.AI_SCAN,
+                                "Scan",
+                                "pkg=$targetPackage violation=${verdict.isViolation} cat=${verdict.categoryName} conf=${"%.2f".format(verdict.confidence)} sexyOn=$includeSexyScore sens=${"%.2f".format(sensitivity)}"
+                            )
                             if (verdict.isViolation) {
                                 val pct = (verdict.confidence * 100).toInt()
                                 mainHandler.post {
@@ -641,16 +645,16 @@ class AmnGazeAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * LAYER 3: App-Scoped Shield & Mode-Specific Enforcement.
+     * LAYER 3: App-Scoped Shield & Unified 3-Strike Enforcement.
      *
-     * - In [EnforcementMode.CURTAIN_SHIELD]: Shows the Curtain Shield over [packageName] only.
-     *   Only shows "Skip Keyword Alert for 30s" when [triggerSource] is [ViolationTriggerSource.TEXT_KEYWORD_MATCH]
+     * - Unified enforcement always displays the Curtain Shield over [packageName] and records
+     *   strikes (3 strikes in 5m -> 15m cooldown lockout) for external monitored apps.
+     * - Only shows "Skip Keyword Alert for 30s" when [triggerSource] is [ViolationTriggerSource.TEXT_KEYWORD_MATCH]
      *   (and Parental PIN is not enabled). Explicit adult domains ([ViolationTriggerSource.ADULT_DOMAIN_URL])
-     *   and visual AI detections ([ViolationTriggerSource.VISUAL_NSFW_IMAGE_OR_VIDEO]) NEVER show a 30s
-     *   bypass button and can only be dismissed via "Leave Page Safely".
-     * - In [EnforcementMode.HARD_EJECT]: Records strikes (3 strikes in 5m -> 15m lockout for that
-     *   specific app), fires `GLOBAL_ACTION_BACK` or `GLOBAL_ACTION_HOME`, and hides the shield
-     *   as soon as the app exits.
+     *   and visual AI detections ([ViolationTriggerSource.VISUAL_NSFW_IMAGE_OR_VIDEO]) never show a 30s bypass button.
+     * - In [EnforcementMode.HARD_EJECT], additionally fires `GLOBAL_ACTION_BACK` and hides the shield after 350ms.
+     * - Self-package safety: when `packageName == this.packageName && isInAppBrowserVisible`, never escalates
+     *   AmniGaze itself into a 15-minute 3-strike lockout; shows the safe block shield instead.
      */
     private fun enforceViolation(
         packageName: String,
@@ -684,14 +688,28 @@ class AmnGazeAccessibilityService : AccessibilityService() {
         val allowKeywordSnooze = !parentalPinEnabled &&
             StrikeLockoutManager.canSnoozeViolationFor30s(triggerSource)
 
-        // Unified enforcement: ALWAYS record strikes and escalate to 15-minute lockout on 3rd strike
-        val strikeDecision = strikeLockoutManager.recordViolation(packageName, now, triggerSource)
-        if (strikeDecision.isLockedOut) {
-            showLockoutCurtainAndRedirectHome(packageName, strikeDecision.remainingLockMs, prefs)
-            return
+        val isSelfInAppBrowser = (packageName == this.packageName && isInAppBrowserVisible)
+        val strikeText = if (isSelfInAppBrowser) {
+            ErrorReportManager.getInstance(applicationContext).logEvent(
+                ErrorReportManager.LogCategory.SYSTEM_PROTECTION,
+                "Enforce",
+                "pkg=$packageName cat=$categoryName src=$triggerSource selfBrowser=true locked=false"
+            )
+            "In-App Browser Shield Active | Navigate back safely"
+        } else {
+            // Unified enforcement: ALWAYS record strikes and escalate to 15-minute lockout on 3rd strike
+            val strikeDecision = strikeLockoutManager.recordViolation(packageName, now, triggerSource)
+            ErrorReportManager.getInstance(applicationContext).logEvent(
+                ErrorReportManager.LogCategory.SYSTEM_PROTECTION,
+                "Enforce",
+                "pkg=$packageName cat=$categoryName src=$triggerSource strike=${strikeDecision.strikeCountInWindow}/${strikeLockoutManager.maxStrikesBeforeLockout} locked=${strikeDecision.isLockedOut}"
+            )
+            if (strikeDecision.isLockedOut) {
+                showLockoutCurtainAndRedirectHome(packageName, strikeDecision.remainingLockMs, prefs)
+                return
+            }
+            "Strike ${strikeDecision.strikeCountInWindow} of ${strikeLockoutManager.maxStrikesBeforeLockout} (5-min window) | App: $packageName"
         }
-
-        val strikeText = "Strike ${strikeDecision.strikeCountInWindow} of ${strikeLockoutManager.maxStrikesBeforeLockout} (5-min window) | App: $packageName"
 
         overlayManager.showCurtainShield(
             targetPackage = packageName,
@@ -706,7 +724,7 @@ class AmnGazeAccessibilityService : AccessibilityService() {
             secondaryActionLabel = "Skip Keyword Alert for 30s"
         )
 
-        if (enforcementMode == EnforcementMode.HARD_EJECT) {
+        if (!isSelfInAppBrowser && enforcementMode == EnforcementMode.HARD_EJECT) {
             performGlobalAction(GLOBAL_ACTION_BACK)
             mainHandler.postDelayed({
                 overlayManager.hide()
@@ -719,7 +737,7 @@ class AmnGazeAccessibilityService : AccessibilityService() {
         remainingMs: Long,
         prefs: android.content.SharedPreferences
     ) {
-        if (!isEligibleForVisualScan(packageName)) {
+        if (!isEligibleForVisualScan(packageName) || (packageName == this.packageName && isInAppBrowserVisible)) {
             overlayManager.hide()
             return
         }
@@ -761,11 +779,8 @@ class AmnGazeAccessibilityService : AccessibilityService() {
     private fun handleLeaveSafelyAction() {
         val now = SystemClock.elapsedRealtime()
         val pkg = overlayManager.shieldedPackage ?: activeForegroundPackage
-        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val enforcementMode = EnforcementMode.entries.getOrElse(
-            prefs.getInt(PREFS_KEY_ENFORCEMENT_MODE, EnforcementMode.CURTAIN_SHIELD.ordinal)
-        ) { EnforcementMode.CURTAIN_SHIELD }
         val isLocked = pkg.isNotEmpty() &&
+            !(pkg == packageName && isInAppBrowserVisible) &&
             strikeLockoutManager.isPackageLocked(pkg, now)
 
         mainHandler.removeCallbacks(lockoutCountdownRunnable)

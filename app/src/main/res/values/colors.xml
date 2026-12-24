@@ -1,10 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="purple_200">#FFBB86FC</color>
-    <color name="purple_500">#FF6200EE</color>
-    <color name="purple_700">#FF3700B3</color>
-    <color name="teal_200">#FF03DAC5</color>
-    <color name="teal_700">#FF018786</color>
+    <!-- Canonical Amni Emerald Light defaults (cold-start parity with Compose) -->
+    <color name="amni_emerald_primary">#22604E</color>
+    <color name="amni_emerald_on_primary">#FFFFFF</color>
+    <color name="amni_emerald_primary_container">#C7E8DC</color>
+    <color name="amni_emerald_background">#F3F1EB</color>
+    <color name="amni_emerald_surface">#F9F7F2</color>
+    <color name="amni_emerald_on_surface">#161D1A</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
 </resources>

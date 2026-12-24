@@ -1,5 +1,8 @@
 # AmnGaze Engine Accuracy, 100% Opaque Rendering & Grid/Body Precision Walkthrough
 
+> [!WARNING]
+> **Historical Archive (Pre-Pivot Snapshot):** This walkthrough documents the earlier dual-mode `MediaProjection` + `AccessibilityService` architecture (`c4f7a8a` / `7d1b904` / `a474018`). `RegionalBlurOverlayView.kt`, `HaramBlurProjectionService.kt`, `HaramBlurDashboardSection.kt`, `amn_gaze.tflite`, and `model_lite_gender_q.tflite` have since been removed in the working-tree pivot to single-model `AccessibilityService.takeScreenshot()` (API 30+) + in-app `WebView`. For current architecture and roadmap, see [ARCHITECTURE.md](ARCHITECTURE.md), [docs/APP_MAP.md](docs/APP_MAP.md), and [docs/ROADMAP.md](docs/ROADMAP.md).
+
 > [!NOTE]
 > All 28 unit test suites in `AmnGazeLogicTest.kt` plus `ExampleRobolectricTest`, `ExampleUnitTest`, and `GreetingScreenshotTest` (30 actionable Gradle test tasks) and `:app:assembleDebug` pass cleanly (`BUILD SUCCESSFUL`). All changes are committed to `main` (`a474018`).
 

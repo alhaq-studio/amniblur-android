@@ -41,18 +41,27 @@ data class VisionVerdict(
  * 1. Dynamic Tensor Inspection (`inputTensor.shape()`, `inputTensor.dataType()`, `quantizationParams()`)
  *    and MobileNetV2 RGB `[0.0f, 1.0f]` / `UINT8 [0..255]` preprocessing.
  * 2. 5-Class MobileNetV2 NSFW scoring (`drawings [0]`, `hentai [1]`, `neutral [2]`, `porn [3]`, `sexy [4]`)
- *    combining `porn + hentai + (sexy * 0.85f)` with a `neutral + drawings > 0.78f` safe-UI guard.
+ *    combining `porn + hentai + (sexy * 0.85f)` with a `neutral + drawings >= 0.50f` safe-UI guard
+ *    and unified skin-ratio constants (`MIN_SKIN_RATIO_PRE_GATE = 0.05f`, `MIN_SKIN_RATIO_STRICT_EXPLICIT = 0.08f`).
  * 3. Aspect-ratio-preserving `360px` intermediate `HardwareBuffer` copy followed by 3 square `224x224`
  *    active-content crops (Center, Upper-Middle 10%-55%, Lower-Middle 45%-90%) with short-circuit evaluation.
- * 4. Calibrated sensitivity-to-threshold mapping (`25% -> 0.62f`, `50% -> 0.50f`, `75% -> 0.38f`, `95% -> 0.28f`).
+ * 4. Calibrated sensitivity-to-threshold mapping (`20% -> 0.78f`, `25% -> 0.74f`, `50% -> 0.60f`, `75% -> 0.48f`, `95% -> 0.38f`).
  */
 class ContentModerationEngine(private val context: Context) {
     companion object {
         private const val TAG = "AmnGazeAI"
+        private const val WEB_BLUR_LOG_TAG = "AmnGazeWebBlur"
+        private const val WEB_BLUR_LOG_THROTTLE_MS = 1000L
         const val DEFAULT_INPUT_SIZE = 224
         const val INTERMEDIATE_CAPTURE_WIDTH = 360
         const val SAFE_UI_NEUTRAL_DRAWINGS_THRESHOLD = 0.50f
         const val SEXY_CLASS_WEIGHT = 0.85f
+        const val MIN_SKIN_RATIO_PRE_GATE = 0.05f
+        const val MIN_SKIN_RATIO_STRICT_EXPLICIT = 0.08f
+        const val BLATANT_PORN_BYPASS_THRESHOLD = 0.82f
+        const val HENTAI_MIN_CONFIDENCE = 0.65f
+        const val HENTAI_MAX_NEUTRAL_PROB = 0.20f
+        const val SEXY_SAFE_UI_BYPASS_THRESHOLD = 0.45f
 
         /**
          * Maps user sensitivity (`0.20f..0.95f`, where higher sensitivity = lower threshold required to trigger):
@@ -74,10 +83,11 @@ class ContentModerationEngine(private val context: Context) {
 
         /**
          * Computes the 5-class MobileNetV2 NSFW violation score (`[0]=drawings, [1]=hentai, [2]=neutral, [3]=porn, [4]=sexy`).
-         * - Returns `0.0f` (SAFE) when `skinRatio < 0.05f` and `pornProb < 0.82f` (Skin & Media Presence Gate).
-         * - Returns `0.0f` (SAFE) when `neutral + drawings >= 0.50f` (Safe UI / Text Guard).
-         * - Only includes `hentaiProb` when `hentaiProb >= 0.65f` AND `neutralProb < 0.20f` AND `skinRatio >= 0.08f`.
-         * - When [includeSexyScore] is false, returns `explicitScore` only (requiring `skinRatio >= 0.08f`).
+         * - Returns `0.0f` (SAFE) when `skinRatio < MIN_SKIN_RATIO_PRE_GATE` (`0.05f`) and `pornProb < 0.82f` (Skin & Media Presence Gate).
+         * - Returns `0.0f` (SAFE) when `neutral + drawings >= 0.50f` (Safe UI / Text Guard), unless `pornProb >= 0.82f`
+         *   or (`includeSexyScore` is true and `sexyProb >= 0.45f`).
+         * - Only includes `hentaiProb` when `hentaiProb >= 0.65f` AND `neutralProb < 0.20f` AND `skinRatio >= MIN_SKIN_RATIO_STRICT_EXPLICIT` (`0.08f`).
+         * - When [includeSexyScore] is false, returns `explicitScore` only (requiring `skinRatio >= 0.08f` unless blatant porn).
          */
         fun computeFiveClassNsfwScore(
             probabilities: FloatArray,
@@ -85,7 +95,7 @@ class ContentModerationEngine(private val context: Context) {
             skinRatio: Float = 1.0f
         ): Float {
             if (probabilities.size < 5) {
-                if (skinRatio < 0.05f) return 0.0f
+                if (skinRatio < MIN_SKIN_RATIO_PRE_GATE) return 0.0f
                 return if (probabilities.size >= 2) {
                     probabilities[1].coerceIn(0f, 1f)
                 } else if (probabilities.isNotEmpty()) {
@@ -101,22 +111,25 @@ class ContentModerationEngine(private val context: Context) {
             val pornProb = probabilities[3].coerceIn(0f, 1f)
             val sexyProb = probabilities[4].coerceIn(0f, 1f)
 
-            // 1. Skin & Media Presence Gate: If crop has less than 5% skin-tone pixels and not blatant porn, return SAFE (0.0f)
-            if (skinRatio < 0.05f && pornProb < 0.82f) {
+            // 1. Skin & Media Presence Gate: If crop has less than MIN_SKIN_RATIO_PRE_GATE skin-tone pixels and not blatant porn, return SAFE (0.0f)
+            if (skinRatio < MIN_SKIN_RATIO_PRE_GATE && pornProb < BLATANT_PORN_BYPASS_THRESHOLD) {
                 return 0.0f
             }
 
             // 2. Safe UI / Text Guard: If neutral + drawings >= 0.50f, return SAFE (0.0f)
             //    Allow high sexyProb through when includeSexyScore is enabled (and skin >= 5%) so revealing photos in feeds aren't suppressed.
             if ((neutralProb + drawingsProb) >= SAFE_UI_NEUTRAL_DRAWINGS_THRESHOLD &&
-                pornProb < 0.82f &&
-                (!includeSexyScore || sexyProb < 0.45f)
+                pornProb < BLATANT_PORN_BYPASS_THRESHOLD &&
+                (!includeSexyScore || sexyProb < SEXY_SAFE_UI_BYPASS_THRESHOLD)
             ) {
                 return 0.0f
             }
 
             // 3. Suppress False hentaiProb Spikes on UI: Only include hentaiProb when >= 0.65f AND neutral < 0.20f AND skinRatio >= 0.08f
-            val explicitScore = if (hentaiProb >= 0.65f && neutralProb < 0.20f && skinRatio >= 0.08f) {
+            val explicitScore = if (hentaiProb >= HENTAI_MIN_CONFIDENCE &&
+                neutralProb < HENTAI_MAX_NEUTRAL_PROB &&
+                skinRatio >= MIN_SKIN_RATIO_STRICT_EXPLICIT
+            ) {
                 (pornProb + hentaiProb).coerceIn(0f, 1f)
             } else {
                 pornProb
@@ -124,14 +137,14 @@ class ContentModerationEngine(private val context: Context) {
 
             // When includeSexyScore == false, return explicitScore only (requiring pornProb to exceed threshold with skinRatio >= 0.08f)
             if (!includeSexyScore) {
-                return if (skinRatio < 0.08f && pornProb < 0.82f) {
+                return if (skinRatio < MIN_SKIN_RATIO_STRICT_EXPLICIT && pornProb < BLATANT_PORN_BYPASS_THRESHOLD) {
                     0.0f
                 } else {
                     explicitScore.coerceIn(0f, 1f)
                 }
             }
 
-            val sexyScore = if (skinRatio >= 0.05f) sexyProb * SEXY_CLASS_WEIGHT else 0f
+            val sexyScore = if (skinRatio >= MIN_SKIN_RATIO_PRE_GATE) sexyProb * SEXY_CLASS_WEIGHT else 0f
             val combinedNsfwScore = explicitScore + sexyScore
             return maxOf(explicitScore, combinedNsfwScore).coerceIn(0f, 1f)
         }
@@ -140,15 +153,17 @@ class ContentModerationEngine(private val context: Context) {
         private val FLOAT_MINUS1_TO_1_LUT = FloatArray(256) { (it - 127.5f) / 127.5f }
 
         /**
-         * Separates mandatory hardcore pornography/hentai confidence (`porn + hentai`) from
-         * gender-gated revealing skin confidence (`sexy * 0.85f`) so opposite-gender skin
-         * never triggers false-positive blurs when a specific gender (`FEMALE` or `MALE`) is selected.
+         * Separates explicit pornography/hentai confidence (`porn + hentai`) from revealing-content
+         * confidence (`sexy * 0.85f`) using the same unified skin-ratio and safe-UI constants as
+         * [computeFiveClassNsfwScore].
          */
         fun computeFiveClassBreakdown(
             probabilities: FloatArray,
-            skinRatio: Float = 1.0f
+            skinRatio: Float = 1.0f,
+            includeSexyScore: Boolean = true
         ): Triple<Float, Float, Float> {
             if (probabilities.size < 5) {
+                if (skinRatio < MIN_SKIN_RATIO_PRE_GATE) return Triple(0f, 0f, 0f)
                 val twoClass = if (probabilities.size >= 2) {
                     probabilities[1].coerceIn(0f, 1f)
                 } else if (probabilities.isNotEmpty()) {
@@ -156,7 +171,8 @@ class ContentModerationEngine(private val context: Context) {
                 } else {
                     0f
                 }
-                return Triple(twoClass, twoClass, twoClass)
+                val revealing = if (includeSexyScore) twoClass else 0f
+                return Triple(twoClass, revealing, twoClass)
             }
 
             val drawingsProb = probabilities[0].coerceIn(0f, 1f)
@@ -165,24 +181,60 @@ class ContentModerationEngine(private val context: Context) {
             val pornProb = probabilities[3].coerceIn(0f, 1f)
             val sexyProb = probabilities[4].coerceIn(0f, 1f)
 
-            if ((skinRatio < 0.05f && pornProb < 0.82f) ||
-                ((neutralProb + drawingsProb) >= SAFE_UI_NEUTRAL_DRAWINGS_THRESHOLD && pornProb < 0.82f)
+            if ((skinRatio < MIN_SKIN_RATIO_PRE_GATE && pornProb < BLATANT_PORN_BYPASS_THRESHOLD) ||
+                ((neutralProb + drawingsProb) >= SAFE_UI_NEUTRAL_DRAWINGS_THRESHOLD &&
+                    pornProb < BLATANT_PORN_BYPASS_THRESHOLD &&
+                    (!includeSexyScore || sexyProb < SEXY_SAFE_UI_BYPASS_THRESHOLD))
             ) {
                 return Triple(0f, 0f, 0f)
             }
 
-            val explicitPornHentai = if (hentaiProb >= 0.65f && neutralProb < 0.20f && skinRatio >= 0.08f) {
+            val explicitPornHentai = if (hentaiProb >= HENTAI_MIN_CONFIDENCE &&
+                neutralProb < HENTAI_MAX_NEUTRAL_PROB &&
+                skinRatio >= MIN_SKIN_RATIO_STRICT_EXPLICIT
+            ) {
                 (pornProb + hentaiProb).coerceIn(0f, 1f)
             } else {
                 pornProb.coerceIn(0f, 1f)
             }
-            val revealingSkin = if (skinRatio >= 0.08f) {
+            val revealingSkin = if (includeSexyScore && skinRatio >= MIN_SKIN_RATIO_PRE_GATE) {
                 (sexyProb * SEXY_CLASS_WEIGHT).coerceIn(0f, 1f)
             } else {
                 0f
             }
-            val combined = (explicitPornHentai + revealingSkin).coerceIn(0f, 1f)
+            val combined = maxOf(explicitPornHentai, explicitPornHentai + revealingSkin).coerceIn(0f, 1f)
             return Triple(explicitPornHentai, revealingSkin, combined)
+        }
+
+        /**
+         * Pure decision helper backing [evaluateMediaCropForProtection].
+         * Evaluates 5-class `QUANTIZED_NSFW` probabilities directly against [sensitivity]
+         * without ever consulting `GENDER_FILTER` or `DEFAULT_NSFW`.
+         */
+        fun evaluateFiveClassMediaDecision(
+            probabilities: FloatArray,
+            skinRatio: Float,
+            sensitivity: HaramBlurSensitivity,
+            includeSexyScore: Boolean = true
+        ): Pair<Boolean, CandidateBlurBox> {
+            val (explicitPorn, revealingSkin, combined) = computeFiveClassBreakdown(
+                probabilities = probabilities,
+                skinRatio = skinRatio,
+                includeSexyScore = includeSexyScore
+            )
+            val activeScore = if (includeSexyScore) combined else explicitPorn
+            val isExplicitViolation = explicitPorn >= HaramBlurFilterLogic.MANDATORY_EXPLICIT_NUDITY_FLOOR
+            val shouldBlur = isExplicitViolation || activeScore >= sensitivity.threshold
+            val candidate = CandidateBlurBox(
+                normalizedRect = android.graphics.RectF(0f, 0f, 1f, 1f),
+                gender = DetectedGender.UNKNOWN,
+                genderConfidence = 0f,
+                nsfwConfidence = activeScore,
+                explicitPornNudityConfidence = explicitPorn,
+                revealingSkinConfidence = revealingSkin,
+                isGridCell = false
+            )
+            return Pair(shouldBlur, candidate)
         }
 
         /**
@@ -686,28 +738,8 @@ class ContentModerationEngine(private val context: Context) {
 
         val modelBuffer = loadModelFile(context, modelFileName) ?: return null
 
-        // Only attempt GpuDelegate on float models when physical DRM renderD128 support is verified
-        val allowGpuDelegate = (modelType == ModerationModelType.DEFAULT_NSFW) && hasRenderNodeSupport()
-        if (allowGpuDelegate) {
-            try {
-                val delegate = GpuDelegate()
-                val options = Interpreter.Options().apply {
-                    addDelegate(delegate)
-                }
-                val interp = Interpreter(modelBuffer, options)
-                gpuDelegates[modelType] = delegate
-                interpreters[modelType] = interp
-                logModelTensorDetails(interp, modelFileName, "GPU")
-                return interp
-            } catch (e: Throwable) {
-                Log.w(TAG, "GPU delegate unavailable for $modelFileName; falling back to multi-thread CPU.", e)
-                try {
-                    gpuDelegates.remove(modelType)?.close()
-                } catch (_: Throwable) {
-                }
-            }
-        }
-
+        // Single-model QUANTIZED_NSFW (UINT8) runs deterministically on 4-thread CPU;
+        // the legacy DEFAULT_NSFW float GPU-delegate gate has been removed.
         return try {
             val cpuOptions = Interpreter.Options().apply {
                 setNumThreads(4)
@@ -1101,9 +1133,9 @@ class ContentModerationEngine(private val context: Context) {
         includeSexyScore: Boolean,
         cropIndex: Int
     ): VisionVerdict {
-        // Fix 2.3: If crop has less than 4.5% skin-tone pixels, short-circuit immediately to SAFE (0f)
+        // Unified skin-ratio pre-gate: short-circuit crops below MIN_SKIN_RATIO_PRE_GATE to SAFE (0f)
         val skinRatio = estimateSkinPixelRatio(cropBitmap)
-        if (skinRatio < 0.045f) {
+        if (skinRatio < MIN_SKIN_RATIO_PRE_GATE) {
             return VisionVerdict(
                 isViolation = false,
                 confidence = 0f,
@@ -1124,7 +1156,7 @@ class ContentModerationEngine(private val context: Context) {
             val outputDataType = outputTensor.dataType()
             val outputShape = outputTensor.shape()
             val numClasses = if (outputShape.size >= 2 && outputShape[1] > 0) outputShape[1] else 2
-            val isCaffeBgr = (modelType == ModerationModelType.DEFAULT_NSFW)
+            val isCaffeBgr = false
 
             val probabilities = runInferencePass(
                 interpreterInstance = interpreterInstance,
@@ -1777,23 +1809,164 @@ class ContentModerationEngine(private val context: Context) {
         }
     }
 
+    @Volatile
+    private var lastWebBlurLogMs: Long = 0L
+
     /**
-     * Evaluates an In-App WebView media element (`<img>` or `<video>`) with strict gender isolation
-     * and mandatory pornography/nudity enforcement.
+     * Evaluates an In-App WebView media element (`<img>` or `<video>`) directly with the
+     * bundled `QUANTIZED_NSFW` model (`nsfw_mobilenet_v2_140_224_quantized.tflite`) and
+     * active [sensitivity] / [includeSexyScore] policy. Never touches `GENDER_FILTER` or `DEFAULT_NSFW`.
      */
     @Synchronized
     fun evaluateMediaCropForProtection(
         cropBitmap: Bitmap,
         targetGender: HaramBlurTargetGender,
-        sensitivity: HaramBlurSensitivity
+        sensitivity: HaramBlurSensitivity,
+        includeSexyScore: Boolean = true
     ): Pair<Boolean, CandidateBlurBox> {
-        val candidate = classifyCropForHaramBlur(cropBitmap)
-        val shouldBlur = HaramBlurFilterLogic.shouldBlurCandidate(
-            candidate = candidate,
-            targetGender = targetGender,
-            sensitivity = sensitivity
+        val skinRatio = estimateSkinPixelRatio(cropBitmap)
+        if (skinRatio < MIN_SKIN_RATIO_PRE_GATE) {
+            logWebBlurDiagnosticThrottled(
+                cropBitmap = cropBitmap,
+                skinRatio = skinRatio,
+                probs = null,
+                shouldBlur = false,
+                score = 0f,
+                threshold = sensitivity.threshold,
+                reason = "LOW_SKIN"
+            )
+            return Pair(
+                false,
+                CandidateBlurBox(
+                    normalizedRect = android.graphics.RectF(0f, 0f, 1f, 1f),
+                    gender = DetectedGender.UNKNOWN,
+                    genderConfidence = 0f,
+                    nsfwConfidence = 0f,
+                    explicitPornNudityConfidence = 0f,
+                    revealingSkinConfidence = 0f,
+                    isGridCell = false
+                )
+            )
+        }
+
+        val quantizedInterp = getOrLoadInterpreter(ModerationModelType.QUANTIZED_NSFW)
+        if (quantizedInterp == null) {
+            logWebBlurDiagnosticThrottled(
+                cropBitmap = cropBitmap,
+                skinRatio = skinRatio,
+                probs = null,
+                shouldBlur = false,
+                score = 0f,
+                threshold = sensitivity.threshold,
+                reason = "MODEL_UNAVAILABLE"
+            )
+            return Pair(
+                false,
+                CandidateBlurBox(
+                    normalizedRect = android.graphics.RectF(0f, 0f, 1f, 1f),
+                    gender = DetectedGender.UNKNOWN,
+                    genderConfidence = 0f,
+                    nsfwConfidence = 0f,
+                    explicitPornNudityConfidence = 0f,
+                    revealingSkinConfidence = 0f,
+                    isGridCell = false
+                )
+            )
+        }
+
+        return try {
+            val inTensor = quantizedInterp.getInputTensor(0)
+            val inShape = inTensor.shape()
+            val inSize = if (inShape.size >= 3 && inShape[1] > 0) inShape[1] else DEFAULT_INPUT_SIZE
+            val inQ = inTensor.quantizationParams()
+            val outTensor = quantizedInterp.getOutputTensor(0)
+            val outShape = outTensor.shape()
+            val numClasses = if (outShape.size >= 2 && outShape[1] > 0) outShape[1] else 5
+
+            val probs = runInferencePass(
+                interpreterInstance = quantizedInterp,
+                cropBitmap = cropBitmap,
+                inputSize = inSize,
+                inputDataType = inTensor.dataType(),
+                inputScale = inQ.scale,
+                inputZeroPoint = inQ.zeroPoint,
+                outputTensor = outTensor,
+                outputDataType = outTensor.dataType(),
+                numClasses = numClasses,
+                useMinusOneToOneRange = false,
+                useCaffeBgrMeanSubtraction = false
+            )
+
+            val (shouldBlur, candidate) = evaluateFiveClassMediaDecision(
+                probabilities = probs,
+                skinRatio = skinRatio,
+                sensitivity = sensitivity,
+                includeSexyScore = includeSexyScore
+            )
+            val reason = when {
+                candidate.explicitPornNudityConfidence >= HaramBlurFilterLogic.MANDATORY_EXPLICIT_NUDITY_FLOOR -> "EXPLICIT_NSFW"
+                shouldBlur -> "REVEALING_CONTENT"
+                else -> "SAFE"
+            }
+            logWebBlurDiagnosticThrottled(
+                cropBitmap = cropBitmap,
+                skinRatio = skinRatio,
+                probs = probs,
+                shouldBlur = shouldBlur,
+                score = candidate.nsfwConfidence,
+                threshold = sensitivity.threshold,
+                reason = reason
+            )
+            Pair(shouldBlur, candidate)
+        } catch (t: Throwable) {
+            Log.w(WEB_BLUR_LOG_TAG, "WebView crop inference failed", t)
+            Pair(
+                false,
+                CandidateBlurBox(
+                    normalizedRect = android.graphics.RectF(0f, 0f, 1f, 1f),
+                    gender = DetectedGender.UNKNOWN,
+                    genderConfidence = 0f,
+                    nsfwConfidence = 0f,
+                    explicitPornNudityConfidence = 0f,
+                    revealingSkinConfidence = 0f,
+                    isGridCell = false
+                )
+            )
+        }
+    }
+
+    private fun logWebBlurDiagnosticThrottled(
+        cropBitmap: Bitmap,
+        skinRatio: Float,
+        probs: FloatArray?,
+        shouldBlur: Boolean,
+        score: Float,
+        threshold: Float,
+        reason: String
+    ) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!shouldBlur && (now - lastWebBlurLogMs) < WEB_BLUR_LOG_THROTTLE_MS) {
+            return
+        }
+        lastWebBlurLogMs = now
+        val probsText = if (probs != null && probs.size >= 5) {
+            "d=%.2f h=%.2f n=%.2f p=%.2f s=%.2f".format(probs[0], probs[1], probs[2], probs[3], probs[4])
+        } else if (probs != null) {
+            probs.joinToString(",") { "%.2f".format(it) }
+        } else {
+            "none"
+        }
+        Log.d(
+            WEB_BLUR_LOG_TAG,
+            "crop=${cropBitmap.width}x${cropBitmap.height} skin=%.3f probs=[%s] score=%.2f thr=%.2f blur=%s reason=%s".format(
+                skinRatio,
+                probsText,
+                score,
+                threshold,
+                shouldBlur,
+                reason
+            )
         )
-        return Pair(shouldBlur, candidate)
     }
 
     @Synchronized

@@ -34,7 +34,7 @@ class AmnGazeLogicTest {
         val state = viewModel.state.first()
         assertFalse(state.isSetupComplete)
         assertFalse(state.hasAcceptedAccessibilityDisclosure)
-        assertEquals(AppTheme.SUNSET_GLOW, state.currentTheme)
+        assertEquals(AppTheme.SYSTEM_DEFAULT, state.currentTheme)
         assertEquals(EnforcementMode.CURTAIN_SHIELD, state.enforcementMode)
         assertEquals(BlurCensorStyle.FROSTED, state.amnGazeCensorStyle)
         assertEquals(0.5f, state.amnGazeBlurSensitivity, 0.001f)
@@ -1333,6 +1333,119 @@ class AmnGazeLogicTest {
         assertTrue("Blended pixel should have red component from adjacent column", middleRed > 0)
         bmp.recycle()
         blurred.recycle()
+    }
+
+    @Test
+    fun testEvaluateMediaCropUsesQuantizedNsfwDecisionAndUnifiedSkinGates() {
+        // Unified skin-ratio constants match across scoring helpers
+        assertEquals(0.05f, ContentModerationEngine.MIN_SKIN_RATIO_PRE_GATE, 0.0001f)
+        assertEquals(0.08f, ContentModerationEngine.MIN_SKIN_RATIO_STRICT_EXPLICIT, 0.0001f)
+
+        // [0]=drawings, [1]=hentai, [2]=neutral, [3]=porn, [4]=sexy
+        val explicitProbs = floatArrayOf(0.02f, 0.03f, 0.10f, 0.72f, 0.13f)
+        val (explicitBlur, explicitCand) = ContentModerationEngine.evaluateFiveClassMediaDecision(
+            probabilities = explicitProbs,
+            skinRatio = 0.20f,
+            sensitivity = HaramBlurSensitivity.LOW,
+            includeSexyScore = false
+        )
+        assertTrue("Explicit NSFW must always blur even at LOW sensitivity and includeSexyScore=false", explicitBlur)
+        assertTrue(explicitCand.explicitPornNudityConfidence >= 0.72f)
+        assertEquals(DetectedGender.UNKNOWN, explicitCand.gender)
+
+        // Revealing crop splits between porn (0.20) and sexy (0.50) -> combined = 0.20 + 0.425 = 0.625
+        val revealingProbs = floatArrayOf(0.03f, 0.02f, 0.25f, 0.20f, 0.50f)
+        val (blurMedium, candMedium) = ContentModerationEngine.evaluateFiveClassMediaDecision(
+            probabilities = revealingProbs,
+            skinRatio = 0.18f,
+            sensitivity = HaramBlurSensitivity.MEDIUM, // threshold 0.52
+            includeSexyScore = true
+        )
+        assertTrue("Revealing crop (0.625) must blur at MEDIUM sensitivity (0.52)", blurMedium)
+        assertEquals(0.625f, candMedium.nsfwConfidence, 0.001f)
+
+        val (blurLow, _) = ContentModerationEngine.evaluateFiveClassMediaDecision(
+            probabilities = revealingProbs,
+            skinRatio = 0.18f,
+            sensitivity = HaramBlurSensitivity.LOW, // threshold 0.70
+            includeSexyScore = true
+        )
+        assertFalse("Revealing crop (0.625) must not blur at LOW sensitivity (0.70)", blurLow)
+
+        // Low skin ratio (< 0.05f) non-blatant crop is SAFE in both computeFiveClassNsfwScore & breakdown
+        assertEquals(
+            0.0f,
+            ContentModerationEngine.computeFiveClassNsfwScore(revealingProbs, includeSexyScore = true, skinRatio = 0.04f),
+            0.001f
+        )
+        val breakdownLowSkin = ContentModerationEngine.computeFiveClassBreakdown(
+            revealingProbs,
+            skinRatio = 0.04f,
+            includeSexyScore = true
+        )
+        assertEquals(0.0f, breakdownLowSkin.third, 0.001f)
+
+        // Safe UI guard parity between computeFiveClassNsfwScore & computeFiveClassBreakdown
+        val sexyUiProbs = floatArrayOf(0.25f, 0.01f, 0.26f, 0.01f, 0.47f) // neutral+drawings=0.51 >= 0.50, sexy=0.47 >= 0.45
+        val scoreVal = ContentModerationEngine.computeFiveClassNsfwScore(sexyUiProbs, includeSexyScore = true, skinRatio = 0.15f)
+        val (_, _, breakdownCombined) = ContentModerationEngine.computeFiveClassBreakdown(sexyUiProbs, skinRatio = 0.15f, includeSexyScore = true)
+        assertEquals("Both scoring helpers must stay consistent", scoreVal, breakdownCombined, 0.001f)
+
+        // evaluateMediaCropForProtection must never return a silent zeroed result due to GENDER_FILTER
+        val engine = ContentModerationEngine(context)
+        val testBmp = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888)
+        testBmp.eraseColor(android.graphics.Color.rgb(225, 165, 135))
+        try {
+            val (shouldBlur, candidate) = engine.evaluateMediaCropForProtection(
+                cropBitmap = testBmp,
+                targetGender = HaramBlurTargetGender.FEMALE,
+                sensitivity = HaramBlurSensitivity.HIGH,
+                includeSexyScore = true
+            )
+            // Either runs QUANTIZED_NSFW (non-null result pair) cleanly without crashing on deleted GENDER_FILTER
+            assertNotNull(candidate)
+            assertTrue("Blur verdict boolean must be consistent with candidate score/threshold", !shouldBlur || candidate.nsfwConfidence >= HaramBlurSensitivity.HIGH.threshold || candidate.explicitPornNudityConfidence >= HaramBlurFilterLogic.MANDATORY_EXPLICIT_NUDITY_FLOOR)
+        } finally {
+            engine.close()
+            testBmp.recycle()
+        }
+    }
+
+    @Test
+    fun testWebViewScriptRemovesBeforePseudoElementAndScalesBlurDynamically() {
+        val scriptLow = WebViewModerationBridge.generateDomObserverJavascript(
+            whatToProtect = setOf(WhatToProtectItem.IMAGES, WhatToProtectItem.VIDEOS),
+            blurStyle = HaramBlurOverlayStyle.BLUR,
+            strengthPx = 4,
+            feedControlConfig = FeedControlConfig(),
+            preBlurNewMediaUntilScanned = true
+        )
+        val scriptHigh = WebViewModerationBridge.generateDomObserverJavascript(
+            whatToProtect = setOf(WhatToProtectItem.IMAGES, WhatToProtectItem.VIDEOS),
+            blurStyle = HaramBlurOverlayStyle.BLUR,
+            strengthPx = 20,
+            feedControlConfig = FeedControlConfig(),
+            preBlurNewMediaUntilScanned = true
+        )
+
+        assertFalse("Must not use ::before pseudo-element on replaced media elements", scriptLow.contains("::before"))
+        assertFalse("Must not mutate position: relative !important on media elements", scriptLow.contains("position: relative !important"))
+        assertFalse("Must not pair opacity: 0 with backgroundColor on media elements", scriptLow.contains("opacity = '0'"))
+        assertFalse("Must not hardcode blur(28px) filter", scriptLow.contains("blur(28px)"))
+        assertTrue("Must create synced overlay root for opaque/solid/pixelate masks", scriptLow.contains("__amngaze_overlay_root"))
+        assertTrue("Must support SVG mosaic pattern for PIXELATE", scriptLow.contains("image/svg+xml"))
+        assertTrue("Must compute dynamic blurRadius scaled by strengthPx", scriptLow.contains("var blurRadius = Math.round(6 + t * 26);"))
+        assertTrue("Must strip BLURRED masks during clean capture for video re-scans", scriptLow.contains("[data-amngaze-verdict=\"BLURRED\"]"))
+        assertTrue("Must expose default strengthPx=4 for low script", scriptLow.contains("window.__amngazeDefaultStrengthPx = 4;"))
+        assertTrue("Must expose default strengthPx=20 for high script", scriptHigh.contains("window.__amngazeDefaultStrengthPx = 20;"))
+    }
+
+    @Test
+    fun testStateDefaultsMatchViewModelQuantizedNsfw() = runBlocking {
+        val stateDefault = AmnGazeState()
+        val vmDefault = viewModel.state.first()
+        assertEquals(ModerationModelType.QUANTIZED_NSFW, stateDefault.amnGazeModelType)
+        assertEquals(stateDefault.amnGazeModelType, vmDefault.amnGazeModelType)
     }
 }
 

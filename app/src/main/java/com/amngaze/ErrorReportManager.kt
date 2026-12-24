@@ -17,6 +17,55 @@ class ErrorReportManager private constructor(private val context: Context) {
 
     private val errorDir = File(context.filesDir, "error_reports")
     private val crashLogFile = File(errorDir, "crash_log.txt")
+    private val aiScanLogFile = File(errorDir, "ai_scan_log.txt")
+    private val accessibilityLogFile = File(errorDir, "accessibility_log.txt")
+    private val protectionLogFile = File(errorDir, "system_protection_log.txt")
+    private val blurringLogFile = File(errorDir, "blurring_log.txt")
+    private val maxCategoryLogBytes = 500L * 1024L
+
+    enum class LogCategory {
+        CRASH,
+        AI_SCAN,
+        ACCESSIBILITY,
+        SYSTEM_PROTECTION,
+        BLURRING
+    }
+
+    private fun fileForCategory(category: LogCategory): File = when (category) {
+        LogCategory.CRASH -> crashLogFile
+        LogCategory.AI_SCAN -> aiScanLogFile
+        LogCategory.ACCESSIBILITY -> accessibilityLogFile
+        LogCategory.SYSTEM_PROTECTION -> protectionLogFile
+        LogCategory.BLURRING -> blurringLogFile
+    }
+
+    /**
+     * Append a single timestamped line to a category-isolated rolling log file (max 500 KB).
+     * 100% local on-device storage with zero network transmission.
+     */
+    @Synchronized
+    fun logEvent(category: LogCategory, tag: String, message: String) {
+        try {
+            val file = fileForCategory(category)
+            if (file.exists() && file.length() > maxCategoryLogBytes) {
+                val tail = file.readText().takeLast((maxCategoryLogBytes / 2).toInt())
+                file.writeText("[ROTATED]\n$tail")
+            }
+            val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.getDefault()).format(Date())
+            file.appendText("[$timestamp] [$tag] $message\n")
+        } catch (e: Exception) {
+            Log.e("ErrorReportManager", "Failed to write ${category.name} log.", e)
+        }
+    }
+
+    fun getCategoryLogContent(category: LogCategory): String {
+        return try {
+            val file = fileForCategory(category)
+            if (file.exists()) file.readText() else "No ${category.name} logs recorded yet."
+        } catch (e: Exception) {
+            "Error reading ${category.name} logs: ${e.message}"
+        }
+    }
 
     init {
         errorDir.mkdirs()
@@ -139,8 +188,9 @@ class ErrorReportManager private constructor(private val context: Context) {
      */
     fun clearAllReports() {
         try {
-            if (crashLogFile.exists()) {
-                crashLogFile.delete()
+            LogCategory.entries.forEach { category ->
+                val file = fileForCategory(category)
+                if (file.exists()) file.delete()
             }
         } catch (e: Exception) {
             Log.e("ErrorReportManager", "Failed to delete log files.", e)
@@ -158,6 +208,14 @@ class ErrorReportManager private constructor(private val context: Context) {
             append("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})\n")
             append("================================================================================\n\n")
             append(getCrashLogContent())
+            append("\n\n=== AI SCAN LOG ===\n")
+            append(getCategoryLogContent(LogCategory.AI_SCAN))
+            append("\n\n=== ACCESSIBILITY LOG ===\n")
+            append(getCategoryLogContent(LogCategory.ACCESSIBILITY))
+            append("\n\n=== SYSTEM PROTECTION LOG ===\n")
+            append(getCategoryLogContent(LogCategory.SYSTEM_PROTECTION))
+            append("\n\n=== BLURRING LOG ===\n")
+            append(getCategoryLogContent(LogCategory.BLURRING))
         }
     }
 
