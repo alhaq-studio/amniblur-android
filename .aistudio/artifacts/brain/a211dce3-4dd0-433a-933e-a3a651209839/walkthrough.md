@@ -1,13 +1,13 @@
-# Real-Time LiteRT Optimization, Strict Gender Isolation & Solid Effect Strength Walkthrough
+# Real-Time LiteRT Optimisation, Strict Gender Isolation & Solid Effect Strength Walkthrough
 
-## 1. LiteRT Inference Loop & Pre-Processing Optimization
+## 1. LiteRT Inference Loop & Pre-Processing Optimisation
 - **Zero-Allocation Tensor Pre-Processing**: Added pre-computed `FLOAT_ZERO_TO_ONE_LUT` and `FLOAT_MINUS1_TO_1_LUT` lookup tables along with reusable per-dimension `ByteBuffer`, `IntArray`, and scaled `Bitmap` + `Canvas` buffers inside `ContentModerationEngine.preprocessBitmapInternal(..., reuseBuffers = true)`, eliminating per-crop heap and direct buffer allocations during real-time frame scanning.
-- **Single-Pass Inference Fast-Path**: Restricted the fallback `[-1, 1]` normalization pass in `classifySingleCropInternal()` to borderline crops (`threshold * 0.58f .. threshold`) instead of executing two TFLite passes on every safe crop.
-- **Aspect-Preserved `128x128` Gender Classification**: Replaced stretched `28x28` face resizing with aspect-preserved, center-padded `128x128` head crops in `classifyCropForHaramBlur()` to preserve facial proportions for accurate gender classification.
+- **Single-Pass Inference Fast-Path**: Restricted the fallback `[-1, 1]` normalisation pass in `classifySingleCropInternal()` to borderline crops (`threshold * 0.58f .. threshold`) instead of executing two TFLite passes on every safe crop.
+- **Aspect-Preserved `128x128` Gender Classification**: Replaced stretched `28x28` face resizing with aspect-preserved, centre-padded `128x128` head crops in `classifyCropForHaramBlur()` to preserve facial proportions for accurate gender classification.
 
 ## 2. Real-Time Unoccluded Detection & Scroll Tracking
 - **Self-Occlusion Elimination**: `HaramBlurProjectionService` now caches the last unoccluded capture frame (`lastUnoccludedFrame`) and restores unblurred pixels beneath active overlay regions when the exterior scene is steady (`exteriorDiff < 0.14f`), preventing `RegionalBlurOverlayView` from hiding the underlying face/skin from the detector on subsequent frames.
-- **Scroll Delta Tracking**: `AmnGazeAccessibilityService` computes normalized vertical scroll deltas from `TYPE_VIEW_SCROLLED` events and shifts active regional boxes smoothly without wiping regions on zero-delta layout events.
+- **Scroll Delta Tracking**: `AmnGazeAccessibilityService` computes normalised vertical scroll deltas from `TYPE_VIEW_SCROLLED` events and shifts active regional boxes smoothly without wiping regions on zero-delta layout events.
 
 ## 3. Strict Gender-Isolated Detection & Mandatory Explicit Protection
 - **Two-Tier NSFW Breakdown**: Separated `explicitPornNudityConfidence` (`porn + hentai`) from `revealingSkinConfidence` (`sexy * 0.85f` and HSV/YCbCr skin-ratio estimation) on `CandidateBlurBox`.

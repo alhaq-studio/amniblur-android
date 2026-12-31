@@ -2,7 +2,7 @@
 
 **Zero-knowledge, 100% on-device Android content blocker and in-app moderated browser powered by LiteRT (TensorFlow Lite) and Accessibility screenshot inspection.**
 
-> **Current Repository State:** Branch `main` at **`980b052`** (pushed to `origin/main`; single-model `AccessibilityService.takeScreenshot()` API 30+ + in-app `WebView` pivot committed, `versionName = "3.0"`, `versionCode = 3`, 35/35 unit tests passing before commit). Follow-up uncommitted edits exist in `ErrorReportManager.kt` (5 `LogCategory` streams defined; async/PII/UI still pending) and `AmnGazeAccessibilityService.kt` (2 of 5 streams called). See [docs/ROADMAP.md](docs/ROADMAP.md) for the merged Phase 0 -> Phase 4 plan.
+> **Current Repository State:** Branch `main` at **`980b052`** (single-model `AccessibilityService.takeScreenshot()` API 30+ + in-app `WebView` pivot, `versionName = "3.0"`, `versionCode = 3`, 35/35 unit tests). Root `LICENSE` (`GPL-3.0-or-later`) and `NOTICE` (flagging proprietary ML Kit removal prior to F-Droid) are present; follow-up logging and FOSS-hardening work is tracked in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ---
 
@@ -27,7 +27,7 @@ Across the visual moderation suite, historical renames have left different names
 | Product Display Name | `AmniGaze Content blocker` | Defined in `settings.gradle.kts` and `res/values/strings.xml` |
 | Android `namespace` / `applicationId` | `com.amngaze` (target: **`com.alhaq.amni`**) | Must rename before first Play Store upload |
 | Git Remote | `alhaq-studio/amniblur-android` | Legacy remote name |
-| Sibling Browser Extension | `AmniHaze-Extention` | Manifest name `AmniBlur - AI Visual Blur & Mask` (`v0.2.1`); source scripts `amngaze-content.js` / `amngaze-background.js` |
+| Sibling Browser Extension | `AmniHaze-Extention` | Manifest name `AmniHaze - AI Visual Blur & Mask` (`v0.2.1`; pinned remote `alhaq-studio/amniblur-extention`); source scripts `amngaze-content.js` / `amngaze-background.js` |
 
 **Terminology Standard:** Do not use `"Bulldog mode"` or `"Bulldog Hard Eject"` in docs or new UI copy. Use **Anti-Bypass**, **Anti-Uninstall**, **Curtain Shield** (`CURTAIN_SHIELD`), and **Hard Eject** (`HARD_EJECT`).
 
@@ -75,7 +75,7 @@ Across the visual moderation suite, historical renames have left different names
 | Java Compatibility | Java 11 |
 | Gradle / AGP / Kotlin | `9.6.0` / `9.5.3` / `2.2.10` (Compose BOM `2024.09.00`, KSP `2.3.6`) |
 | AI Runtime | `litert:1.0.1`, `litert-gpu:1.0.1` (`mlkit:face-detection:16.1.7` pending removal) |
-| Release Hardening | `isMinifyEnabled = false`; `useLegacyPackaging = false` not yet set; no `playstore`/`fdroid` product flavors yet |
+| Release Hardening | `isMinifyEnabled = false`; `jniLibs.useLegacyPackaging = false` (16 KB page alignment) and `playstore`/`fdroid` product flavors are tracked in [docs/ROADMAP.md](docs/ROADMAP.md) before first store release |
 
 ---
 

@@ -97,7 +97,7 @@ Multiple skin-ratio thresholds currently coexist in `ContentModerationEngine.kt`
 
 ---
 
-## 5. Unified Strike Lockout & Enforcement Behavior
+## 5. Unified Strike Lockout & Enforcement Behaviour
 
 Both `EnforcementMode` values (`CURTAIN_SHIELD` and `HARD_EJECT`) share the same strike and lockout pipeline in `AmnGazeAccessibilityService.kt`:
 
@@ -124,11 +124,11 @@ Both `EnforcementMode` values (`CURTAIN_SHIELD` and `HARD_EJECT`) share the same
 
 1. **Deleted model enum entries:** `ModerationModelType.DEFAULT_NSFW` and `GENDER_FILTER` remain in `AmnGazeState.kt:50-54` (`amnGazeModelType` defaults to `DEFAULT_NSFW` at L282, while `AmnGazeViewModel.kt:51-52` defaults pref read to `QUANTIZED_NSFW`).
 2. **Dead GPU delegate & Caffe BGR branches:** `ContentModerationEngine.kt:682-684` maps the deleted filenames; L690 gates GPU delegate on `DEFAULT_NSFW` (so `QUANTIZED_NSFW` never enables GPU delegate); L920 defaults to `DEFAULT_NSFW`; L1127 checks `isCaffeBgr` against `DEFAULT_NSFW`.
-3. **Unused ML Kit dependency:** `com.google.mlkit:face-detection:16.1.7` (`app/build.gradle.kts:76`) is initialized at `ContentModerationEngine.kt:648-661` and only called inside `detectRegionalBlurCandidates()` (L1308-1344), which has **zero callers** in `app/src/main/java/` (only called by unit test `AmnGazeLogicTest.kt:829`).
+3. **Unused ML Kit dependency:** `com.google.mlkit:face-detection:16.1.7` (`app/build.gradle.kts:76`) is initialised at `ContentModerationEngine.kt:648-661` and only called inside `detectRegionalBlurCandidates()` (L1308-1344), which has **zero callers** in `app/src/main/java/` (only called by unit test `AmnGazeLogicTest.kt:829`).
 4. **No product flavors yet:** Neither `playstore` nor `fdroid` flavors exist yet in `app/build.gradle.kts`.
 5. **Release & Android 15+ hardening missing:** `isMinifyEnabled = false` and `packaging { jniLibs { useLegacyPackaging = false } }` is not yet configured.
 6. **Staged security port:** Five Anti-Uninstall / Anti-Bypass files in `docs/security_port/` are uncompiled `com.alhaq.amnishield.*` references and are **not** active protection.
-7. **Legacy comments/names & uncommitted logging:** `AndroidManifest.xml:43` still has comment `AmniHaze`; legacy `HaramBlur*` symbol names remain in Kotlin files; `themes.xml` still references `Theme.MyApplication`; unit tests live under `app/src/test/java/com/example/`. `ErrorReportManager.kt` defines 5 `LogCategory` streams (`CRASH`, `AI_SCAN`, `ACCESSIBILITY`, `SYSTEM_PROTECTION`, `BLURRING`), but only `AI_SCAN` and `SYSTEM_PROTECTION` are called, writes are synchronous, PII sanitization is missing, and there is no Logs Viewer screen yet.
+7. **Legacy comments/names & uncommitted logging:** `AndroidManifest.xml:43` still has comment `AmniHaze`; legacy `HaramBlur*` symbol names remain in Kotlin files; `themes.xml` still references `Theme.MyApplication`; unit tests live under `app/src/test/java/com/example/`. `ErrorReportManager.kt` defines 5 `LogCategory` streams (`CRASH`, `AI_SCAN`, `ACCESSIBILITY`, `SYSTEM_PROTECTION`, `BLURRING`), but only `AI_SCAN` and `SYSTEM_PROTECTION` are called, writes are synchronous, PII sanitisation is missing, and there is no Logs Viewer screen yet.
 8. **Deleted `GENDER_FILTER` fallback in WebView:** `classifyCropForHaramBlur()` (`ContentModerationEngine.kt:1628-1687`) falls back to `skinRatio >= 0.24f` / `>= 0.30f` when `GENDER_FILTER` is `null`, inflating false positives on close-up portraits/hands.
 9. **Dead duplicate `Detection Sensitivity` row & in-memory WebView lockout:** `InAppProtectionScreens.kt:338-348` renders `haramBlurSensitivity` in System-Wide Settings (a no-op since `AmnGazeAccessibilityService.kt:578` reads `PREFS_KEY_BLUR_SENSITIVITY`), and `InAppProtectionScreens.kt:960` uses an in-memory `StrikeLockoutManager()`.
 

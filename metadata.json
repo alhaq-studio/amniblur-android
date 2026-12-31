@@ -1,6 +1,6 @@
 {
-  "name": "AmnGaze Content blocker",
+  "name": "AmniGaze Content Blocker",
   "description": "On-device 3-Layer AI Accessibility content blocker and full-screen curtain shield powered by LiteRT.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": []
 }

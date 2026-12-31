@@ -1,0 +1,17 @@
+AmniGaze Content Blocker (AmniGaze-Android)
+Copyright (C) 2025-2026 Al-Haq Studio (https://alhaq.uk)
+
+This application's source code is licensed under the GNU General Public License
+v3.0 or later (SPDX: GPL-3.0-or-later). See the LICENSE file in the repository
+root for the complete license text.
+
+IMPORTANT PROPRIETARY DEPENDENCY NOTICE (F-DROID / FOSS COMPLIANCE):
+This repository currently declares a proprietary Google ML Kit dependency in
+`app/build.gradle.kts`:
+  - `com.google.mlkit:face-detection:16.1.7` (Google Play Services / ML Kit
+    Terms of Service — NOT open-source / NOT F-Droid compatible).
+
+Before any F-Droid or pure-FOSS distribution is built or submitted, this
+proprietary dependency MUST be removed or strictly isolated to a separate
+`playstore` product flavor so that the `fdroid` flavor compiles with 100%
+FOSS dependencies only.

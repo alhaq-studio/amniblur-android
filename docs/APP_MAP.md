@@ -47,7 +47,7 @@ flowchart LR
 | `CrashLogger.kt` | Active | Local `Thread.UncaughtExceptionHandler` crash logger |
 | `ErrorReportManager.kt` | Active | Singleton local error report manager |
 | `ui/components/AmnGazeComponents.kt` | Active | Shared Compose UI primitives |
-| `ui/theme/Color.kt`, `Theme.kt`, `Type.kt` | Active | Material 3 color scheme and typography |
+| `ui/theme/Color.kt`, `Theme.kt`, `Type.kt` | Active | Material 3 colour scheme and typography |
 
 ### Deleted Files (Committed in `980b052`)
 - `HaramBlurProjectionService.kt`

@@ -24,7 +24,7 @@ Merged, gap-driven roadmap reflecting the exact state at `main` (`980b052`, push
 - [ ] **Finish 5-stream zero-knowledge diagnostic logging (`ErrorReportManager.kt`)**:
   - Streams already defined: `CRASH`, `AI_SCAN`, `ACCESSIBILITY`, `SYSTEM_PROTECTION`, `BLURRING`.
   - Offload writes/rotations from the caller/main thread to a single-threaded `Dispatchers.IO` queue.
-  - Add regex PII sanitization (never log raw URLs, query strings, titles, DOM text, or screenshots).
+  - Add regex PII sanitisation (never log raw URLs, query strings, titles, DOM text, or screenshots).
   - Add rolling size cap / rotation to `logCrash()` and `logNonFatalError()` (currently `logEvent()` only).
   - Wire `LogCategory.ACCESSIBILITY` and `LogCategory.BLURRING`, and expand `AI_SCAN` to log numeric `porn`, `hentai`, `sexy`, `neutral`, `drawings`, `skinRatio`, and inference `ms`.
   - Add a minimal **Diagnostic Logs Viewer / Copy / Export / Clear** screen so multi-day field testing can begin immediately.

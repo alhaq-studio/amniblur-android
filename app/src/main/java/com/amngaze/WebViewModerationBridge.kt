@@ -815,10 +815,8 @@ class WebViewModerationBridge(
                                     restoreMasksInWebView(webView)
                                 }
                             }
-                            try {
-                                if (!fullBmp.isRecycled) fullBmp.recycle()
-                            } catch (_: Throwable) {
-                            }
+                            // Do NOT eagerly recycle fullBmp here: the framework PixelCopy listener
+                            // may still write to it and will recycle it safely upon completion.
                             onCaptured(fallbackBmp)
                         }
                     }

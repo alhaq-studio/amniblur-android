@@ -1,14 +1,14 @@
-# Real-Time LiteRT Inference Optimization, Gender-Isolated Detection, Solid Blur Intensity (`1..10`) & Dynamic Overlay Persistence Plan
+# Real-Time LiteRT Inference Optimisation, Gender-Isolated Detection, Solid Blur Intensity (`1..10`) & Dynamic Overlay Persistence Plan
 
 ## 1. Root-Cause Findings from Codebase & Model Investigation
 
 ### A. Why Blur Intensity / Effect Strength (`1..10`) Could Not Reach Solid (Zero See-Through)
 1. **Hard-Capped Alpha Below `255` in `RegionalBlurOverlayView.kt`:**
-   - **Blur Style (`drawBlurStyle`, line 99):** `val alpha = (175 + (effectStrength.coerceIn(1, 10) * 6)).coerceIn(180, 240)` hard-caps alpha at `240` (`~94%`), never reaching `255` (100% solid opaque). Even at `10/10`, underlying high-contrast colors/silhouettes bleed through the translucent region.
+   - **Blur Style (`drawBlurStyle`, line 99):** `val alpha = (175 + (effectStrength.coerceIn(1, 10) * 6)).coerceIn(180, 240)` hard-caps alpha at `240` (`~94%`), never reaching `255` (100% solid opaque). Even at `10/10`, underlying high-contrast colours/silhouettes bleed through the translucent region.
    - **Pixelate Style (`drawPixelateStyle`, lines 123–145):** Base fill alpha is hardcoded to `215` (`~84%`) and grid cells are hardcoded to `160..245` regardless of `effectStrength`. In addition, `computePixelationBlockSizeDp()` scaled blocks from `8dp` (`1/10`) up to `36dp` (`10/10`), making `10/10` *coarser/sparser* with gaps instead of denser and more solid.
    - **Solid Styles (`drawSolidStyle`, lines 170–174):** `GRAY` and `SKIN` cap alpha at `250` (`coerceIn(205, 250)`), never reaching `255` opaque, while `BLACK` starts at `223` at `1/10` rather than offering a smooth transparency-to-solidness range across `1..10`.
 2. **In-App WebView CSS Blur Bleed-Through (`WebViewModerationBridge.kt`, lines 288–305):**
-   - Applying CSS `filter: blur(Npx)` alone leaves low-frequency skin/color contours visible at high strength unless paired with progressive contrast compression and solid backdrop opacity scaling at higher strength levels (`8..10/10`).
+   - Applying CSS `filter: blur(Npx)` alone leaves low-frequency skin/colour contours visible at high strength unless paired with progressive contrast compression and solid backdrop opacity scaling at higher strength levels (`8..10/10`).
 
 ### B. Why Selecting `Female` Still Blurred `Male` Faces, Figures & Skin (and Vice-Versa)
 1. **Binary Face Classifier (`model_lite_gender_q.tflite`) Fed Non-Face / Full-Body Crops:**
@@ -17,11 +17,11 @@
    - In `ContentModerationEngine.classifyCropForHaramBlur()` (line 884), `nsfwConfidence` was set to `femaleScore`, and in `WebViewModerationBridge.kt` (line 454), `val shouldBlur = nsfwVerdict.isViolation || shouldBlurGender`.
    - Because the 5-class `QUANTIZED_NSFW` model (`[0]=drawings, [1]=hentai, [2]=neutral, [3]=porn, [4]=sexy`) triggers `sexy` on **any** exposed skin (such as a shirtless man, male athlete, or male arms/chest), male exposed skin triggered `nsfwVerdict.isViolation` even when `Who to Blur = Female` and the detected face was `MALE`.
 
-### C. LiteRT Inference & Frame-Processing Bottlenecks (Careful, Non-Destructive Optimization)
+### C. LiteRT Inference & Frame-Processing Bottlenecks (Careful, Non-Destructive Optimisation)
 1. **Per-Crop Direct ByteBuffer & Bitmap Allocations (`ContentModerationEngine.kt`):**
    - `preprocessBitmap()` allocates a new `ByteBuffer.allocateDirect(...)`, `IntArray`, and scaled `Bitmap` on every crop (`9` to `16+` allocations per frame), causing GC pauses during continuous real-time scanning.
 2. **Redundant Double Inference on Safe Crops (`ContentModerationEngine.kt`, lines 501–526):**
-   - `classifySingleCropInternal()` runs a second full LiteRT `interpreter.run(...)` with `ALT_FLOAT` normalization whenever a crop is safe (`< threshold`), doubling inference time on every safe crop.
+   - `classifySingleCropInternal()` runs a second full LiteRT `interpreter.run(...)` with `ALT_FLOAT` normalisation whenever a crop is safe (`< threshold`), doubling inference time on every safe crop.
 3. **Synchronous Full-WebView UI-Thread Rasterization (`WebViewModerationBridge.kt`, lines 387–393):**
    - Calling `webView.draw(canvas)` on a full-resolution `ARGB_8888` bitmap every `220ms` on `Dispatchers.Main` blocks scrolling in the In-App Protected Browser.
 
@@ -77,7 +77,7 @@
 - **Surgical Optimizations (Preserving All Public Signatures & Fallbacks):**
   - Keep all existing public methods, model loading fallbacks, and tensor shape inspections intact.
   - Replace per-crop allocations inside `preprocessBitmap()` with pre-allocated reusable buffers (`Canvas` + `Matrix` into a reusable target `Bitmap`, reusable `IntArray`, reusable direct `ByteBuffer` per model input size `128x128` and `224x224`, and a 256-entry `FLOAT_MINUS1_TO_1_LUT` lookup table) guarded by `inferenceLock`.
-  - Remove the redundant second `ALT_FLOAT` inference pass on crops that already scored clearly safe on the primary normalized pass.
+  - Remove the redundant second `ALT_FLOAT` inference pass on crops that already scored clearly safe on the primary normalised pass.
 
 ### Step 4: Real-Time Regional Tracking Without Self-Occlusion or Scroll Wipeouts
 - **Files:** `HaramBlurProjectionService.kt`, `HaramBlurEngineLogic.kt`, `AmnGazeAccessibilityService.kt`
